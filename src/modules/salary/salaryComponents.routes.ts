@@ -24,7 +24,7 @@ const createSalaryComponentSchema = z.object({
   calcType: z.enum(CalcType),
   fixedAmount: z.number().positive().optional(),
   percentage: z.number().positive().max(100).optional(),
-  baseComponentId: z.string().min(1).optional(),
+  baseComponentId: z.string().min(1).nullable().optional(),
   sequence: z.number().int().positive(),
 });
 

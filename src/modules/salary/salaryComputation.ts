@@ -47,7 +47,9 @@ export const computeSalaryStructure = (
 
   for (const component of sortedBySequence) {
     if (component.calcType === "PERCENTAGE") {
-      const baseAnnual = component.baseComponentId ? (resolvedAnnualById.get(component.baseComponentId) ?? 0) : 0;
+      const baseAnnual = component.baseComponentId
+        ? (resolvedAnnualById.get(component.baseComponentId) ?? 0)
+        : annualCtc;
       resolvedAnnualById.set(component.id, (baseAnnual * (component.percentage ?? 0)) / 100);
     }
   }

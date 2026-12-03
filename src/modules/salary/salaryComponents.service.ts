@@ -31,9 +31,6 @@ const assertValidCalcTypeShape = (calcType: CalcType, shape: CalcTypeShape): voi
     if (percentage === null || percentage === undefined) {
       throw new AppError(400, "VALIDATION", "percentage is required for a PERCENTAGE component");
     }
-    if (!baseComponentId) {
-      throw new AppError(400, "VALIDATION", "baseComponentId is required for a PERCENTAGE component");
-    }
     if (fixedAmount !== null && fixedAmount !== undefined) {
       throw new AppError(400, "VALIDATION", "fixedAmount must not be set for a PERCENTAGE component");
     }
@@ -140,9 +137,9 @@ export interface CreateSalaryComponentParams {
   code: string;
   componentType: ComponentType;
   calcType: CalcType;
-  fixedAmount?: number;
-  percentage?: number;
-  baseComponentId?: string;
+  fixedAmount?: number | null;
+  percentage?: number | null;
+  baseComponentId?: string | null;
   sequence: number;
 }
 
@@ -153,7 +150,7 @@ export const createSalaryComponent = async (prisma: PrismaClient, params: Create
   assertValidCalcTypeShape(calcType, { fixedAmount, percentage, baseComponentId });
 
   let resolvedBaseComponentId: string | null = null;
-  if (calcType === "PERCENTAGE") {
+  if (calcType === "PERCENTAGE" && baseComponentId) {
     const baseComponent = await prisma.salaryComponent.findFirst({
       where: { id: baseComponentId, organizationId, isActive: true },
     });
@@ -241,9 +238,9 @@ export const updateSalaryComponent = async (
   });
 
   let resolvedBaseComponentId: string | null = null;
-  if (mergedCalcType === "PERCENTAGE") {
+  if (mergedCalcType === "PERCENTAGE" && mergedBaseComponentId) {
     const baseComponent = await prisma.salaryComponent.findFirst({
-      where: { id: mergedBaseComponentId ?? undefined, organizationId, isActive: true },
+      where: { id: mergedBaseComponentId, organizationId, isActive: true },
     });
     if (!baseComponent) {
       throw new AppError(400, "VALIDATION", "baseComponentId must reference an active component in your organization");

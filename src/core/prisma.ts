@@ -12,7 +12,7 @@ export const prisma: PrismaClient =
   globalForPrisma.prisma ??
   new PrismaClient({
     adapter,
-    log: isProduction ? ["error"] : ["query", "warn", "error"],
+    log: isProduction ? ["error"] : ["warn", "error"],
   });
 
 if (!isProduction) {

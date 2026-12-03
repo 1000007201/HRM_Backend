@@ -73,6 +73,29 @@ test("no BALANCE component means every amount comes straight from FIXED/PERCENTA
   assert.deepEqual(resolved, [{ componentId: "basic", annualAmount: 400000, monthlyAmount: 33333.33 }]);
 });
 
+test("PERCENTAGE with no baseComponentId uses Annual CTC as the base", () => {
+  const basic: SalaryComputationComponentInput = {
+    id: "basic",
+    sequence: 1,
+    calcType: "PERCENTAGE",
+    percentage: 50,
+    baseComponentId: null,
+  };
+  const hra: SalaryComputationComponentInput = {
+    id: "hra",
+    sequence: 2,
+    calcType: "PERCENTAGE",
+    percentage: 50,
+    baseComponentId: "basic",
+  };
+  const special: SalaryComputationComponentInput = { id: "special", sequence: 3, calcType: "BALANCE" };
+
+  const resolved = computeSalaryStructure(1200000, [basic, hra, special]);
+  assert.equal(resolved.find((r) => r.componentId === "basic")?.annualAmount, 600000);
+  assert.equal(resolved.find((r) => r.componentId === "hra")?.annualAmount, 300000);
+  assert.equal(resolved.find((r) => r.componentId === "special")?.annualAmount, 300000);
+});
+
 test("monthly amount is annual / 12 rounded to 2 decimal places", () => {
   const basic: SalaryComputationComponentInput = { id: "basic", sequence: 1, calcType: "FIXED", fixedAmount: 100000 };
   const resolved = computeSalaryStructure(100000, [basic]);
