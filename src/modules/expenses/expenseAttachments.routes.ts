@@ -10,8 +10,9 @@ import { EmployeeRole, ExpenseStatus } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
 import { ok } from "../../core/response.js";
 import { ALLOWED_DOCUMENT_MIME_TYPES, MAX_DOCUMENT_SIZE_BYTES } from "../employees/employeeDocuments.routes.js";
+import { env } from "../../env.js";
 
-export const EXPENSE_ATTACHMENT_UPLOAD_DIR = path.join(process.cwd(), "uploads", "expense-attachments");
+export const EXPENSE_ATTACHMENT_UPLOAD_DIR = path.join(env.UPLOAD_DIR, "expense-attachments");
 
 // Bills (the "attachments") mirror EmployeeDocument's upload security: a
 // generated UUID filename on disk (never the caller-supplied name, so a

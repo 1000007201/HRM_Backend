@@ -45,46 +45,47 @@ export const buildApp = (): FastifyInstance => {
   app.register(cors, {
     origin: env.FRONTEND_ORIGIN,
     credentials: true,
-    // @fastify/cors's own default is 'GET,HEAD,POST' (see its index.js) —
-    // every PUT/PATCH/DELETE route in this API (salary components, employee
-    // updates, payroll settings, ...) was silently unreachable from a real
-    // browser without this: the preflight would advertise only GET/HEAD/POST,
-    // so the browser blocks the actual request before it's ever sent.
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
   });
-  // ^ @fastify/cors accepts an array of exact-match origins natively —
-  // reflects whichever one matches the request's Origin header.
   app.register(multipart, { limits: { fileSize: MAX_DOCUMENT_SIZE_BYTES, files: 1 } });
 
+  // fp-wrapped plugins: decorator + hooks escape encapsulation so they're
+  // available inside the /api scope below. The auth catch-all route
+  // (/api/auth/*) is hardcoded in auth.ts and stays at root.
   app.register(authPlugin);
   app.register(authGuardPlugin);
   registerErrorHandler(app);
 
-  // Grouped by module — mirrors src/modules/*.
-  app.register(healthRoutes);
-  app.register(registerCompanyRoutes);
-  app.register(invitationRoutes);
-  app.register(employeeRoutes);
-  app.register(employeeDocumentRoutes);
-  app.register(departmentRoutes);
-  app.register(leaveRoutes);
-  app.register(leaveRequestRoutes);
-  app.register(systemAccrualRoutes);
-  app.register(holidayRoutes);
-  app.register(attendanceRoutes);
-  app.register(attendanceSettingsRoutes);
-  app.register(regularizationRoutes);
-  app.register(expenseTypeRoutes);
-  app.register(expenseRequestRoutes);
-  app.register(expenseAttachmentRoutes);
-  app.register(currencyRoutes);
-  app.register(systemCurrencyRoutes);
-  app.register(salaryComponentRoutes);
-  app.register(salaryStructureRoutes);
-  app.register(payrollSettingsRoutes);
-  app.register(payrollRunRoutes);
-  app.register(payslipRoutes);
-  app.register(taxDeclarationRoutes);
+  // Every application route lives under /api.
+  app.register(
+    async (api) => {
+      api.register(healthRoutes);
+      api.register(registerCompanyRoutes);
+      api.register(invitationRoutes);
+      api.register(employeeRoutes);
+      api.register(employeeDocumentRoutes);
+      api.register(departmentRoutes);
+      api.register(leaveRoutes);
+      api.register(leaveRequestRoutes);
+      api.register(systemAccrualRoutes);
+      api.register(holidayRoutes);
+      api.register(attendanceRoutes);
+      api.register(attendanceSettingsRoutes);
+      api.register(regularizationRoutes);
+      api.register(expenseTypeRoutes);
+      api.register(expenseRequestRoutes);
+      api.register(expenseAttachmentRoutes);
+      api.register(currencyRoutes);
+      api.register(systemCurrencyRoutes);
+      api.register(salaryComponentRoutes);
+      api.register(salaryStructureRoutes);
+      api.register(payrollSettingsRoutes);
+      api.register(payrollRunRoutes);
+      api.register(payslipRoutes);
+      api.register(taxDeclarationRoutes);
+    },
+    { prefix: "/api" },
+  );
 
   return app;
 };

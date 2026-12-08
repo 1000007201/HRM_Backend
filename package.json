@@ -12,6 +12,7 @@
     "db:generate": "prisma generate",
     "db:seed": "tsx prisma/seed.ts",
     "auth:generate": "npx auth@latest generate -y",
+    "seed:prod": "node dist/seed.js",
     "test": "node --import tsx --test src/**/*.test.ts"
   },
   "repository": {
@@ -42,6 +43,7 @@
     "pdfmake": "^0.3.11",
     "pg-boss": "^12.33.6",
     "resend": "^6.18.1",
+    "prisma": "^7.9.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -49,7 +51,6 @@
     "@types/node": "^26.1.2",
     "@types/pdfmake": "^0.3.3",
     "pino-pretty": "^13.1.3",
-    "prisma": "^7.9.1",
     "tsx": "^4.23.1",
     "typescript": "^7.0.2"
   }

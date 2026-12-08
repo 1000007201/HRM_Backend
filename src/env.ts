@@ -1,4 +1,5 @@
 import "dotenv/config";
+import path from "node:path";
 import { z } from "zod";
 
 const envSchema = z.object({
@@ -44,6 +45,7 @@ const envSchema = z.object({
   CURRENCY_REFRESH_SECRET: z
     .string()
     .min(16, "CURRENCY_REFRESH_SECRET must be at least 16 characters"),
+  UPLOAD_DIR: z.string().default(path.join(process.cwd(), "uploads")),
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { env } from "../../env.js";
 
-const STORAGE_ROOT = path.resolve(process.cwd(), "storage");
+const STORAGE_ROOT = path.join(env.UPLOAD_DIR, "storage");
 
 // {organizationId}/{year}-{month:2digits}/{employeeId}.pdf — organizationId
 // segments the path per tenant the same way every uploads/ dir in this

@@ -9,10 +9,11 @@ import { prisma } from "../../core/prisma.js";
 import { EmployeeDocumentType, EmployeeRole } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
 import { ok } from "../../core/response.js";
+import { env } from "../../env.js";
 
 const ADMIN_ROLES: EmployeeRole[] = [EmployeeRole.ADMIN];
 
-export const DOCUMENT_UPLOAD_DIR = path.join(process.cwd(), "uploads", "employee-documents");
+export const DOCUMENT_UPLOAD_DIR = path.join(env.UPLOAD_DIR, "employee-documents");
 export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024;
 export const ALLOWED_DOCUMENT_MIME_TYPES = new Set(["application/pdf", "image/jpeg", "image/png"]);
 
@@ -29,7 +30,7 @@ const assertCanViewDocuments = (employeeId: string, auth: { employeeId: string; 
 };
 
 export const employeeDocumentRoutes = async (app: FastifyInstance) => {
-  app.post("/api/employees/:id/documents", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/employees/:id/documents", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId, employeeId: uploadedById } = request.auth;
     const { id: employeeId } = idParamSchema.parse(request.params);
 
@@ -75,7 +76,7 @@ export const employeeDocumentRoutes = async (app: FastifyInstance) => {
     return ok({ document });
   });
 
-  app.get("/api/employees/:id/documents", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/employees/:id/documents", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId } = request.auth;
     const { id: employeeId } = idParamSchema.parse(request.params);
     assertCanViewDocuments(employeeId, request.auth);
@@ -89,7 +90,7 @@ export const employeeDocumentRoutes = async (app: FastifyInstance) => {
   });
 
   app.get(
-    "/api/employees/:id/documents/:documentId/download",
+    "/employees/:id/documents/:documentId/download",
     { preHandler: app.requireAuth },
     async (request, reply) => {
       const { organizationId } = request.auth;
@@ -111,7 +112,7 @@ export const employeeDocumentRoutes = async (app: FastifyInstance) => {
   );
 
   app.delete(
-    "/api/employees/:id/documents/:documentId",
+    "/employees/:id/documents/:documentId",
     { preHandler: app.requireRole(ADMIN_ROLES) },
     async (request) => {
       const { organizationId } = request.auth;

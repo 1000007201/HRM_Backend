@@ -14,7 +14,7 @@ const registerCompanySchema = z.object({
 });
 
 export const registerCompanyRoutes = async (app: FastifyInstance) => {
-  app.post("/api/register-company", async (request, reply) => {
+  app.post("/register-company", async (request, reply) => {
     if (!env.ENABLE_PUBLIC_SIGNUP) {
       const providedSecret = request.headers["x-registration-secret"];
       if (!env.REGISTRATION_SECRET || providedSecret !== env.REGISTRATION_SECRET) {

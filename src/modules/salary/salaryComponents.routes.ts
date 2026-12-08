@@ -46,7 +46,7 @@ const updateSalaryComponentSchema = z.object({
 });
 
 export const salaryComponentRoutes = async (app: FastifyInstance) => {
-  app.post("/api/salary-components", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
+  app.post("/salary-components", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
     const { organizationId } = request.auth;
     const body = createSalaryComponentSchema.parse(request.body);
 
@@ -56,7 +56,7 @@ export const salaryComponentRoutes = async (app: FastifyInstance) => {
     return ok({ salaryComponent });
   });
 
-  app.get("/api/salary-components", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/salary-components", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
 
     const salaryComponents = await prisma.salaryComponent.findMany({
@@ -67,7 +67,7 @@ export const salaryComponentRoutes = async (app: FastifyInstance) => {
     return ok({ salaryComponents });
   });
 
-  app.get("/api/salary-components/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/salary-components/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
 
@@ -79,7 +79,7 @@ export const salaryComponentRoutes = async (app: FastifyInstance) => {
     return ok({ salaryComponent });
   });
 
-  app.put("/api/salary-components/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.put("/salary-components/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
     const input = updateSalaryComponentSchema.parse(request.body);
@@ -88,7 +88,7 @@ export const salaryComponentRoutes = async (app: FastifyInstance) => {
     return ok({ salaryComponent });
   });
 
-  app.delete("/api/salary-components/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.delete("/salary-components/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
 

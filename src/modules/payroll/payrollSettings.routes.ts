@@ -17,12 +17,12 @@ const updateSettingsSchema = z.object({
 });
 
 export const payrollSettingsRoutes = async (app: FastifyInstance) => {
-  app.get("/api/payroll-settings", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/payroll-settings", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const settings = await getOrCreatePayrollSettings(prisma, { organizationId: request.auth.organizationId });
     return ok({ settings });
   });
 
-  app.put("/api/payroll-settings", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.put("/payroll-settings", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const body = updateSettingsSchema.parse(request.body);
     const settings = await updatePayrollSettings(prisma, { organizationId: request.auth.organizationId, ...body });
     return ok({ settings });

@@ -21,7 +21,7 @@ const updateDepartmentSchema = z.object({
 export const departmentRoutes = async (app: FastifyInstance) => {
   // Readable by any org member — the employee create/edit form needs the
   // list to populate its department dropdown.
-  app.get("/api/departments", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/departments", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId } = request.auth;
 
     const departments = await prisma.department.findMany({
@@ -38,7 +38,7 @@ export const departmentRoutes = async (app: FastifyInstance) => {
     });
   });
 
-  app.post("/api/departments", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
+  app.post("/departments", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
     const { organizationId } = request.auth;
     const { name } = createDepartmentSchema.parse(request.body);
 
@@ -50,7 +50,7 @@ export const departmentRoutes = async (app: FastifyInstance) => {
     return ok({ department });
   });
 
-  app.patch("/api/departments/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.patch("/departments/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
     const body = updateDepartmentSchema.parse(request.body);
@@ -64,7 +64,7 @@ export const departmentRoutes = async (app: FastifyInstance) => {
     return ok({ department });
   });
 
-  app.delete("/api/departments/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.delete("/departments/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
 

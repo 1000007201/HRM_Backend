@@ -24,7 +24,7 @@ const listQuerySchema = z.object({
 });
 
 export const payrollRunRoutes = async (app: FastifyInstance) => {
-  app.post("/api/payroll-runs", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
+  app.post("/payroll-runs", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
     const { organizationId } = request.auth;
     const body = createRunSchema.parse(request.body);
 
@@ -33,14 +33,14 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
     return ok({ run });
   });
 
-  app.get("/api/payroll-runs", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/payroll-runs", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { page, pageSize } = listQuerySchema.parse(request.query);
 
     return ok(await listPayrollRuns(prisma, { organizationId, page, pageSize }));
   });
 
-  app.get("/api/payroll-runs/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/payroll-runs/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
@@ -48,7 +48,7 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
     return ok({ run });
   });
 
-  app.post("/api/payroll-runs/:id/process", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/payroll-runs/:id/process", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
@@ -58,7 +58,7 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
 
   // Same guard/behavior as /process — reprocessing is just re-triggering the
   // computation from REVIEW instead of DRAFT. See processPayrollRun.
-  app.post("/api/payroll-runs/:id/reprocess", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/payroll-runs/:id/reprocess", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
@@ -66,7 +66,7 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
     return ok({ run });
   });
 
-  app.post("/api/payroll-runs/:id/approve", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/payroll-runs/:id/approve", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId, employeeId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
@@ -80,7 +80,7 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
     return ok({ run });
   });
 
-  app.post("/api/payroll-runs/:id/pay", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/payroll-runs/:id/pay", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
@@ -88,7 +88,7 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
     return ok({ run });
   });
 
-  app.post("/api/payroll-runs/:id/cancel", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/payroll-runs/:id/cancel", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 

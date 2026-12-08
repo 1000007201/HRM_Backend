@@ -20,7 +20,7 @@ const upsertSchema = z.object({
 });
 
 export const taxDeclarationRoutes = async (app: FastifyInstance) => {
-  app.post("/api/employees/:employeeId/tax-declaration", { preHandler: app.requireAuth }, async (request) => {
+  app.post("/employees/:employeeId/tax-declaration", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId, employeeId: requestingEmployeeId, role } = request.auth;
     const { employeeId } = employeeIdParamSchema.parse(request.params);
     const body = upsertSchema.parse(request.body);
@@ -36,7 +36,7 @@ export const taxDeclarationRoutes = async (app: FastifyInstance) => {
     return ok({ declaration });
   });
 
-  app.get("/api/employees/:employeeId/tax-declaration", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/employees/:employeeId/tax-declaration", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId, employeeId: requestingEmployeeId, role } = request.auth;
     const { employeeId } = employeeIdParamSchema.parse(request.params);
     const { fy } = fyQuerySchema.parse(request.query);

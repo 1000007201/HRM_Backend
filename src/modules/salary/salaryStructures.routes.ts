@@ -25,7 +25,7 @@ const createSalaryStructureSchema = z.object({
 
 export const salaryStructureRoutes = async (app: FastifyInstance) => {
   app.post(
-    "/api/employees/:employeeId/salary-structure",
+    "/employees/:employeeId/salary-structure",
     { preHandler: app.requireRole(ADMIN_ROLES) },
     async (request, reply) => {
       const { organizationId } = request.auth;
@@ -40,7 +40,7 @@ export const salaryStructureRoutes = async (app: FastifyInstance) => {
   );
 
   app.get(
-    "/api/employees/:employeeId/salary-structure",
+    "/employees/:employeeId/salary-structure",
     { preHandler: app.requireRole(ADMIN_ROLES) },
     async (request) => {
       const { organizationId } = request.auth;
@@ -52,7 +52,7 @@ export const salaryStructureRoutes = async (app: FastifyInstance) => {
   );
 
   app.get(
-    "/api/employees/:employeeId/salary-structure/history",
+    "/employees/:employeeId/salary-structure/history",
     { preHandler: app.requireRole(ADMIN_ROLES) },
     async (request) => {
       const { organizationId } = request.auth;

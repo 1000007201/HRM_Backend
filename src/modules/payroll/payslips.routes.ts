@@ -26,7 +26,7 @@ const employeeIdParamSchema = z.object({ employeeId: z.string().min(1) });
 const employeePayslipPdfParamSchema = z.object({ employeeId: z.string().min(1), payslipId: z.string().min(1) });
 
 export const payslipRoutes = async (app: FastifyInstance) => {
-  app.get("/api/payroll-runs/:runId/payslips", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/payroll-runs/:runId/payslips", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { runId } = runIdParamSchema.parse(request.params);
 
@@ -38,7 +38,7 @@ export const payslipRoutes = async (app: FastifyInstance) => {
   // component breakdown (listEmployeePayslips only returns summary rows) —
   // getPayslip enforces self-or-admin, plus APPROVED/PAID-only for a
   // non-admin caller.
-  app.get("/api/payroll-runs/:runId/payslips/:id", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/payroll-runs/:runId/payslips/:id", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId, employeeId: requestingEmployeeId, role } = request.auth;
     const { runId, id } = payslipParamSchema.parse(request.params);
 
@@ -46,7 +46,7 @@ export const payslipRoutes = async (app: FastifyInstance) => {
     return ok({ payslip });
   });
 
-  app.get("/api/employees/:employeeId/payslips", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/employees/:employeeId/payslips", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId, employeeId: requestingEmployeeId, role } = request.auth;
     const { employeeId } = employeeIdParamSchema.parse(request.params);
 
@@ -57,7 +57,7 @@ export const payslipRoutes = async (app: FastifyInstance) => {
   // Self-or-admin (enforced in getEmployeePayslipPdfPath). Generates the PDF
   // on the fly if the queue job hasn't run yet or failed — every code path
   // that serves a PDF has to be able to produce one, not just read one.
-  app.get("/api/employees/:employeeId/payslips/:payslipId/pdf", { preHandler: app.requireAuth }, async (request, reply) => {
+  app.get("/employees/:employeeId/payslips/:payslipId/pdf", { preHandler: app.requireAuth }, async (request, reply) => {
     const { organizationId, employeeId: requestingEmployeeId, role } = request.auth;
     const { employeeId, payslipId } = employeePayslipPdfParamSchema.parse(request.params);
 
@@ -78,7 +78,7 @@ export const payslipRoutes = async (app: FastifyInstance) => {
   // Admin bulk download — every payslip in the run, zipped. Streamed
   // directly to the response (archiver pipes into it) rather than buffered,
   // since a run can hold hundreds of PDFs.
-  app.get("/api/payroll-runs/:runId/payslips/download-all", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
+  app.get("/payroll-runs/:runId/payslips/download-all", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
     const { organizationId } = request.auth;
     const { runId } = runIdParamSchema.parse(request.params);
 
@@ -100,7 +100,7 @@ export const payslipRoutes = async (app: FastifyInstance) => {
   // Only validates (via getPayrollRun) — deliberately does NOT call
   // getPayslipPdfPathsForRun, which would synchronously generate every
   // missing PDF inline right here instead of leaving that to the queue.
-  app.post("/api/payroll-runs/:runId/payslips/regenerate-pdfs", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.post("/payroll-runs/:runId/payslips/regenerate-pdfs", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { runId } = runIdParamSchema.parse(request.params);
 
@@ -115,7 +115,7 @@ export const payslipRoutes = async (app: FastifyInstance) => {
     return ok({ queued: true });
   });
 
-  app.get("/api/admin/queue-stats", { preHandler: app.requireRole(ADMIN_ROLES) }, async () => {
+  app.get("/admin/queue-stats", { preHandler: app.requireRole(ADMIN_ROLES) }, async () => {
     const boss = await getQueueInstance();
     const [stats] = await boss.getQueueStats(PAYSLIP_GENERATE_AND_EMAIL_QUEUE);
 

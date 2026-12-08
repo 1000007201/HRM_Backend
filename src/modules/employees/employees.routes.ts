@@ -125,7 +125,7 @@ const validateDepartmentId = async (departmentId: string, organizationId: string
 };
 
 export const employeeRoutes = async (app: FastifyInstance) => {
-  app.post("/api/employees", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
+  app.post("/employees", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request, reply) => {
     const { managerId, departmentId, ...body } = createEmployeeSchema.parse(request.body);
     const { organizationId } = request.auth;
 
@@ -158,7 +158,7 @@ export const employeeRoutes = async (app: FastifyInstance) => {
     return ok({ employee });
   });
 
-  app.patch("/api/employees/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.patch("/employees/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId, employeeId: requesterEmployeeId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
     const body = updateEmployeeSchema.parse(request.body);
@@ -202,7 +202,7 @@ export const employeeRoutes = async (app: FastifyInstance) => {
     return ok({ employee });
   });
 
-  app.get("/api/employees", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/employees", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { page, pageSize } = listQuerySchema.parse(request.query);
 
@@ -224,7 +224,7 @@ export const employeeRoutes = async (app: FastifyInstance) => {
   // admin gate needed, request.auth.employeeId already scopes it to "me".
   // Fastify's router resolves this static segment before the /:id parametric
   // route below regardless of registration order, so there's no shadowing.
-  app.get("/api/employees/me", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/employees/me", { preHandler: app.requireAuth }, async (request) => {
     const { employeeId } = request.auth;
     const employee = await prisma.employee.findUniqueOrThrow({
       where: { id: employeeId },
@@ -233,7 +233,7 @@ export const employeeRoutes = async (app: FastifyInstance) => {
     return ok({ employee });
   });
 
-  app.get("/api/employees/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+  app.get("/employees/:id", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
 
@@ -250,7 +250,7 @@ export const employeeRoutes = async (app: FastifyInstance) => {
 
   // Any authenticated org member can view the chart — it's read-only and
   // carries no sensitive fields (no email), unlike the ADMIN-gated CRUD above.
-  app.get("/api/employees/org-chart", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/employees/org-chart", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId } = request.auth;
 
     // Single query for the whole org; the tree is assembled in memory by
@@ -265,7 +265,7 @@ export const employeeRoutes = async (app: FastifyInstance) => {
     return ok({ tree });
   });
 
-  app.get("/api/employees/:id/reports", { preHandler: app.requireAuth }, async (request) => {
+  app.get("/employees/:id/reports", { preHandler: app.requireAuth }, async (request) => {
     const { organizationId } = request.auth;
     const { id } = idParamSchema.parse(request.params);
 

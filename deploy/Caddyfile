@@ -1,0 +1,19 @@
+{$SITE_ADDRESS::80}
+
+encode gzip
+
+handle /api/* {
+	reverse_proxy api:3000
+}
+
+handle {
+	root * /srv
+	try_files {path} /index.html
+	file_server
+
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	@html path /index.html
+	header @html Cache-Control "no-cache"
+}
