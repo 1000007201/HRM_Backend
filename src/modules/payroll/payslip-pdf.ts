@@ -77,6 +77,13 @@ export interface PayslipPdfLineItem {
   amount: number;
 }
 
+export interface PayslipYtd {
+  grossEarnings: number;
+  tds: number;
+  pf: number;
+  pt: number;
+}
+
 export interface PayslipPdfInput {
   orgName: string;
   employeeName: string;
@@ -88,12 +95,19 @@ export interface PayslipPdfInput {
   daysInMonth: number;
   paidDays: number;
   lopDays: number;
+  panMasked: string | null;
+  uan: string | null;
+  esicNumber: string | null;
+  bankAccountMasked: string | null;
+  bankName: string | null;
+  taxRegime: string | null;
   earnings: PayslipPdfLineItem[];
   employeeDeductions: PayslipPdfLineItem[];
   employerContributions: PayslipPdfLineItem[];
   grossEarnings: number;
   totalDeductions: number;
   netPay: number;
+  ytd: PayslipYtd | null;
 }
 
 const detailCell = (label: string, value: string): Content => ({ text: [{ text: `${label}: `, bold: true }, value] });
@@ -127,24 +141,34 @@ export async function generatePayslipPdf(input: PayslipPdfInput): Promise<Buffer
   const {
     orgName, employeeName, employeeCode, department, designation,
     month, year, daysInMonth, paidDays, lopDays,
+    panMasked, uan, esicNumber, bankAccountMasked, bankName, taxRegime,
     earnings, employeeDeductions, employerContributions,
-    grossEarnings, totalDeductions, netPay,
+    grossEarnings, totalDeductions, netPay, ytd,
   } = input;
+
+  const headerRows: TableCell[][] = [
+    [detailCell("Employee Name", employeeName), detailCell("Designation", designation ?? "—")],
+    [detailCell("Employee Code", employeeCode), detailCell("Days in Month", String(daysInMonth))],
+    [detailCell("Department", department ?? "—"), detailCell("Paid Days", String(paidDays))],
+  ];
+  if (panMasked || lopDays > 0) {
+    headerRows.push([detailCell("PAN", panMasked ?? "—"), detailCell("LOP Days", String(lopDays))]);
+  } else {
+    headerRows.push(["", detailCell("LOP Days", String(lopDays))]);
+  }
+  if (uan) headerRows.push([detailCell("UAN", uan), detailCell("Tax Regime", taxRegime ?? "—")]);
+  else if (taxRegime) headerRows.push(["", detailCell("Tax Regime", taxRegime)]);
+  if (esicNumber) headerRows.push([detailCell("ESIC No.", esicNumber), ""]);
+  if (bankAccountMasked) {
+    headerRows.push([detailCell("Bank A/C", bankAccountMasked), detailCell("Bank", bankName ?? "—")]);
+  }
 
   const content: Content[] = [
     { text: orgName, style: "orgName" },
     { text: `Payslip for ${MONTH_NAMES[month - 1] ?? month} ${year}`, style: "subtitle" },
     { canvas: [{ type: "line", x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1, lineColor: "#cccccc" }], margin: [0, 8, 0, 10] },
     {
-      table: {
-        widths: ["*", "*"],
-        body: [
-          [detailCell("Employee Name", employeeName), detailCell("Designation", designation ?? "—")],
-          [detailCell("Employee Code", employeeCode), detailCell("Days in Month", String(daysInMonth))],
-          [detailCell("Department", department ?? "—"), detailCell("Paid Days", String(paidDays))],
-          ["", detailCell("LOP Days", String(lopDays))],
-        ],
-      },
+      table: { widths: ["*", "*"], body: headerRows },
       layout: "noBorders",
       margin: [0, 0, 0, 14],
     },
@@ -177,6 +201,25 @@ export async function generatePayslipPdf(input: PayslipPdfInput): Promise<Buffer
           body: [
             [{ text: "Name", bold: true }, { text: "Amount", bold: true, alignment: "right" }],
             ...employerContributions.map((item): TableCell[] => [item.name, { text: formatIndianCurrency(item.amount), alignment: "right" }]),
+          ],
+        },
+        layout: "lightHorizontalLines",
+      },
+    );
+  }
+
+  if (ytd) {
+    content.push(
+      { text: "Year-to-Date (including this month)", style: "sectionHeading" },
+      {
+        table: {
+          widths: ["*", "auto"],
+          body: [
+            [{ text: "Component", bold: true }, { text: "Amount", bold: true, alignment: "right" }],
+            ["Gross Earnings", { text: formatIndianCurrency(ytd.grossEarnings), alignment: "right" }],
+            ["TDS", { text: formatIndianCurrency(ytd.tds), alignment: "right" }],
+            ["PF (Employee)", { text: formatIndianCurrency(ytd.pf), alignment: "right" }],
+            ["Professional Tax", { text: formatIndianCurrency(ytd.pt), alignment: "right" }],
           ],
         },
         layout: "lightHorizontalLines",

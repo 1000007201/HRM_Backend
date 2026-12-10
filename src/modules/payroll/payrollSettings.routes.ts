@@ -14,6 +14,7 @@ const updateSettingsSchema = z.object({
   ptEnabled: z.boolean().optional(),
   ptState: z.string().min(1).nullable().optional(),
   lopBasis: z.enum(["CALENDAR_DAYS", "WORKING_DAYS"]).optional(),
+  lopSource: z.enum(["ATTENDANCE", "LEAVE_ONLY"]).optional(),
 });
 
 export const payrollSettingsRoutes = async (app: FastifyInstance) => {

@@ -46,6 +46,13 @@ const envSchema = z.object({
     .string()
     .min(16, "CURRENCY_REFRESH_SECRET must be at least 16 characters"),
   UPLOAD_DIR: z.string().default(path.join(process.cwd(), "uploads")),
+  // AES-256-GCM key for encrypting sensitive employee data (PAN, bank account, etc.).
+  // 32 bytes, base64-encoded. Generate: openssl rand -base64 32
+  // Back up separately from the DB — losing the key means losing the data.
+  DATA_ENCRYPTION_KEY: z.string().min(1, "DATA_ENCRYPTION_KEY is required"),
+  // HMAC key for blind indexes (PAN uniqueness lookups without storing plaintext).
+  // Generate: openssl rand -base64 32
+  DATA_INDEX_KEY: z.string().min(1, "DATA_INDEX_KEY is required"),
 });
 
 const parsed = envSchema.safeParse(process.env);

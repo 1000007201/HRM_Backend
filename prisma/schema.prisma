@@ -100,6 +100,9 @@ model Organization {
   payrollRuns       PayrollRun[]
   taxDeclarations   EmployeeTaxDeclaration[]
   attendanceSettings AttendanceSettings?
+  employeeStatutoryInfos EmployeeStatutoryInfo[]
+  auditLogs              AuditLog[]
+  bankChangeRequests     BankChangeRequest[]
 
   @@unique([slug])
   @@map("organization")
@@ -212,6 +215,9 @@ model Employee {
   phone                 String?
   dateOfBirth           DateTime? @db.Date
   gender                String?
+  // The Indian state the employee works from — drives Professional Tax slab
+  // lookup (e.g. "MAHARASHTRA", "KARNATAKA"). Null means PT won't be deducted.
+  workState             String?
   address               String?
   emergencyContactName  String?
   emergencyContactPhone String?
@@ -246,6 +252,9 @@ model Employee {
   payslips                        Payslip[]
   taxDeclarations                 EmployeeTaxDeclaration[]
   approvedPayrollRuns             PayrollRun[]            @relation("PayrollRunApprovedBy")
+  statutoryInfo                   EmployeeStatutoryInfo?
+  bankChangeRequests              BankChangeRequest[]     @relation("BankChangeRequestsByEmployee")
+  submittedBankChangeRequests     BankChangeRequest[]     @relation("BankChangeRequestsDecidedBy")
 
   @@unique([organizationId, email])
   @@unique([organizationId, employeeCode])
@@ -821,6 +830,11 @@ enum LopBasis {
   WORKING_DAYS
 }
 
+enum LopSource {
+  ATTENDANCE
+  LEAVE_ONLY
+}
+
 enum TaxRegime {
   OLD
   NEW
@@ -838,7 +852,8 @@ model PayrollSettings {
   ptEnabled      Boolean  @default(true)
   // Drives the PT slab lookup in modules/payroll/ptSlabs.ts, e.g. "MAHARASHTRA".
   ptState        String?
-  lopBasis       LopBasis @default(CALENDAR_DAYS)
+  lopBasis       LopBasis  @default(CALENDAR_DAYS)
+  lopSource      LopSource @default(LEAVE_ONLY)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -965,4 +980,184 @@ model EmployeeTaxDeclaration {
 
   @@unique([employeeId, financialYear])
   @@index([organizationId])
+}
+
+// Global (not org-specific) statutory rates, effective-dated. Payroll
+// processing picks the latest row whose effectiveFrom ≤ the run's period date.
+// When a Budget or notification changes rates, add a NEW row with the new
+// effectiveFrom — never edit an existing one, so past payroll runs still
+// recompute identically.
+model StatutoryConfig {
+  id                  String   @id @default(cuid())
+  effectiveFrom       DateTime @db.Date
+
+  // — PF —
+  pfEmployeeRate      Decimal  @db.Decimal(6, 4)
+  pfEmployerRate      Decimal  @db.Decimal(6, 4)
+  epsRate             Decimal  @db.Decimal(6, 4)
+  epsCeiling          Decimal  @db.Decimal(10, 2)
+  pfWageCeiling       Decimal  @db.Decimal(10, 2)
+  edliRate            Decimal  @db.Decimal(6, 4)
+  edliCeiling         Decimal  @db.Decimal(10, 2)
+  pfAdminChargeRate   Decimal  @db.Decimal(6, 4)
+
+  // — ESI —
+  esiEmployeeRate     Decimal  @db.Decimal(6, 4)
+  esiEmployerRate     Decimal  @db.Decimal(6, 4)
+  esiGrossCeiling     Decimal  @db.Decimal(10, 2)
+
+  // — TDS —
+  cessRate            Decimal  @db.Decimal(6, 4)
+  section80cCap       Decimal  @db.Decimal(12, 2)
+  section80dCap       Decimal  @db.Decimal(12, 2)
+  section80dSeniorCap Decimal  @db.Decimal(12, 2)
+
+  // Tax slabs, surcharge slabs, rebate rules — per regime, as typed JSON.
+  // See StatutoryTaxRegimeConfig in src/modules/payroll/statutoryConfig.ts.
+  taxRegimeConfig     Json
+
+  verifyNote          String?
+
+  createdAt           DateTime @default(now())
+
+  @@unique([effectiveFrom])
+}
+
+// Professional Tax slab sets by state, effective-dated. Each row is the full
+// slab set for that state from effectiveFrom onward; payroll processing picks
+// the latest row whose effectiveFrom ≤ the run's period date.
+model PtSlabConfig {
+  id            String   @id @default(cuid())
+  state         String
+  effectiveFrom DateTime @db.Date
+  // JSON array of PtSlabEntry — see src/modules/payroll/ptSlabs.ts.
+  slabs         Json
+  verifyNote    String?
+
+  createdAt     DateTime @default(now())
+
+  @@unique([state, effectiveFrom])
+  @@index([state])
+}
+
+enum PaymentMode {
+  BANK_TRANSFER
+  CHEQUE
+  CASH
+}
+
+enum VpfType {
+  NONE
+  PERCENT
+  AMOUNT
+}
+
+enum ChangeRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// 1:1 with Employee — sensitive statutory identifiers and bank details,
+// encrypted at rest. Separated from Employee to keep sensitive data in its
+// own table with minimal access surface.
+model EmployeeStatutoryInfo {
+  id             String @id @default(cuid())
+  employeeId     String @unique
+  organizationId String
+
+  // Encrypted values (AES-256-GCM, format "v1:<iv>:<tag>:<ciphertext>")
+  panEncrypted           String?
+  uanEncrypted           String?
+  esicNumberEncrypted    String?
+  bankAccountEncrypted   String?
+
+  // Plain last-4 for display masking
+  panLast4               String?
+  uanLast4               String?
+  esicNumberLast4        String?
+  bankAccountLast4       String?
+
+  // HMAC blind index for PAN uniqueness per org
+  panBlindIndex          String?
+
+  // Bank details (non-sensitive)
+  bankIfsc               String?
+  bankName               String?
+  accountHolderName      String?
+  paymentMode            PaymentMode @default(BANK_TRANSFER)
+
+  // PF registration
+  fatherOrSpouseName     String?
+
+  // Per-employee statutory flag overrides (null = use org default)
+  pfApplicable           Boolean?
+  pfOnActualWages        Boolean?
+  epsEligible            Boolean?
+  esiApplicable          Boolean?
+  ptApplicable           Boolean?
+
+  // Voluntary PF
+  vpfType                VpfType @default(NONE)
+  vpfValue               Decimal? @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, panBlindIndex])
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id                String   @id @default(cuid())
+  organizationId    String
+  actorEmployeeId   String
+  action            String
+  entityType        String
+  entityId          String
+  metadata          Json?
+  createdAt         DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([entityType, entityId])
+  @@index([actorEmployeeId])
+}
+
+model BankChangeRequest {
+  id              String              @id @default(cuid())
+  organizationId  String
+  employeeId      String
+  status          ChangeRequestStatus @default(PENDING)
+
+  // Requested new values (encrypted where sensitive)
+  bankAccountEncrypted  String?
+  bankAccountLast4      String?
+  bankIfsc              String?
+  bankName              String?
+  accountHolderName     String?
+  panEncrypted          String?
+  panLast4              String?
+  uanEncrypted          String?
+  uanLast4              String?
+
+  employeeNote          String?
+  adminNote             String?
+  decidedById           String?
+  decidedAt             DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employee     Employee     @relation("BankChangeRequestsByEmployee", fields: [employeeId], references: [id])
+  decidedBy    Employee?    @relation("BankChangeRequestsDecidedBy", fields: [decidedById], references: [id])
+
+  @@index([organizationId])
+  @@index([employeeId])
+  @@index([status])
 }

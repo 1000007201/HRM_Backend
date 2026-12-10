@@ -1,6 +1,9 @@
 import type { EmployeeRole, PrismaClient } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
+import { decrypt } from "../../core/crypto.js";
+import { maskPan, maskGeneric } from "../employees/statutoryValidation.js";
 import { generatePayslipPdf } from "./payslip-pdf.js";
+import { STATUTORY_COMPONENT_NAMES } from "./engine.js";
 import { getAbsolutePdfPath, savePayslipPdf } from "./payslip-storage.js";
 
 export const listPayslipsForRun = async (prisma: PrismaClient, params: { organizationId: string; runId: string }) => {
@@ -106,7 +109,7 @@ export const generateAndStorePayslipPdf = async (
       where: { id: payslipId, payrollRun: { organizationId } },
       include: {
         components: true,
-        employee: { select: { fullName: true, email: true, employeeCode: true, designation: true, department: { select: { name: true } } } },
+        employee: { select: { id: true, fullName: true, email: true, employeeCode: true, designation: true, department: { select: { name: true } } } },
         payrollRun: { select: { month: true, year: true } },
       },
     }),
@@ -116,8 +119,64 @@ export const generateAndStorePayslipPdf = async (
     throw new AppError(404, "NOT_FOUND", "Payslip not found");
   }
 
+  const { month, year } = payslip.payrollRun;
+  const fyStart = month >= 4 ? year : year - 1;
+  const financialYear = `${fyStart}-${fyStart + 1}`;
+
+  const [si, taxDecl] = await Promise.all([
+    prisma.employeeStatutoryInfo.findUnique({
+      where: { employeeId: payslip.employee.id },
+      select: { panEncrypted: true, uanEncrypted: true, esicNumberEncrypted: true, bankAccountEncrypted: true, bankName: true },
+    }),
+    prisma.employeeTaxDeclaration.findUnique({
+      where: { employeeId_financialYear: { employeeId: payslip.employee.id, financialYear } },
+      select: { regime: true },
+    }),
+  ]);
+
+  const panMasked = si?.panEncrypted ? maskPan(decrypt(si.panEncrypted)) : null;
+  const uan = si?.uanEncrypted ? decrypt(si.uanEncrypted) : null;
+  const esicNumber = si?.esicNumberEncrypted ? decrypt(si.esicNumberEncrypted) : null;
+  const bankAccountMasked = si?.bankAccountEncrypted ? maskGeneric(decrypt(si.bankAccountEncrypted)) : null;
+
+  // TDS label: Section 192(1) for periods from April 2026 onwards.
+  const tdsLabel = (payslip.payrollRun.year > 2026 || (payslip.payrollRun.year === 2026 && payslip.payrollRun.month >= 4))
+    ? "TDS (Section 192(1))"
+    : "TDS (Section 192)";
+
   const byType = (type: string) =>
-    payslip.components.filter((component) => component.componentType === type).map((component) => ({ name: component.name, amount: component.amount.toNumber() }));
+    payslip.components.filter((component) => component.componentType === type).map((component) => ({
+      name: component.name === STATUTORY_COMPONENT_NAMES.TDS ? tdsLabel : component.name,
+      amount: component.amount.toNumber(),
+    }));
+
+  // YTD: sum all payslips in the same FY for this employee (including this one).
+  const priorPayslips = await prisma.payslip.findMany({
+    where: {
+      employeeId: payslip.employee.id,
+      payrollRun: {
+        organizationId,
+        status: { in: ["REVIEW", "APPROVED", "PAID"] },
+        OR: [
+          { year: fyStart, month: { gte: 4 } },
+          { year: fyStart + 1, month: { lte: 3 } },
+        ],
+      },
+    },
+    include: { components: true },
+  });
+  let ytdGross = 0;
+  let ytdTds = 0;
+  let ytdPf = 0;
+  let ytdPt = 0;
+  for (const ps of priorPayslips) {
+    ytdGross += ps.grossEarnings.toNumber();
+    for (const c of ps.components) {
+      if (c.name === STATUTORY_COMPONENT_NAMES.TDS) ytdTds += c.amount.toNumber();
+      if (c.name === STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF) ytdPf += c.amount.toNumber();
+      if (c.name === STATUTORY_COMPONENT_NAMES.PROFESSIONAL_TAX) ytdPt += c.amount.toNumber();
+    }
+  }
 
   const pdfBuffer = await generatePayslipPdf({
     orgName: organization.name,
@@ -125,17 +184,24 @@ export const generateAndStorePayslipPdf = async (
     employeeCode: payslip.employee.employeeCode ?? "—",
     department: payslip.employee.department?.name ?? null,
     designation: payslip.employee.designation,
-    month: payslip.payrollRun.month,
-    year: payslip.payrollRun.year,
+    month,
+    year,
     daysInMonth: payslip.daysInMonth,
     paidDays: payslip.paidDays,
     lopDays: payslip.lopDays,
+    panMasked,
+    uan,
+    esicNumber,
+    bankAccountMasked,
+    bankName: si?.bankName ?? null,
+    taxRegime: taxDecl?.regime ?? null,
     earnings: byType("EARNING"),
     employeeDeductions: byType("EMPLOYEE_DEDUCTION"),
     employerContributions: byType("EMPLOYER_CONTRIBUTION"),
     grossEarnings: payslip.grossEarnings.toNumber(),
     totalDeductions: payslip.totalDeductions.toNumber(),
     netPay: payslip.netPay.toNumber(),
+    ytd: { grossEarnings: ytdGross, tds: ytdTds, pf: ytdPf, pt: ytdPt },
   });
 
   const pdfPath = await savePayslipPdf(organizationId, payslip.payrollRun.year, payslip.payrollRun.month, payslip.employeeId, pdfBuffer);

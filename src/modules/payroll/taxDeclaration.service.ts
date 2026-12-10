@@ -1,6 +1,10 @@
 import type { EmployeeRole, PrismaClient, TaxRegime } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
-import { financialYearFor, SECTION_80C_CAP } from "./taxSlabs.js";
+import { financialYearFor } from "./taxSlabs.js";
+
+// Validation-only cap — the actual cap is applied from StatutoryConfig in the
+// engine. This prevents obviously wrong input at the API layer.
+const SECTION_80C_VALIDATION_CAP = 150000;
 
 export const currentFinancialYear = (): string => {
   const now = new Date();
@@ -37,8 +41,8 @@ export const upsertTaxDeclaration = async (prisma: PrismaClient, params: UpsertT
     throw new AppError(404, "NOT_FOUND", "Employee not found");
   }
 
-  if (rest.section80C !== undefined && rest.section80C > SECTION_80C_CAP) {
-    throw new AppError(400, "VALIDATION", `Section 80C cannot exceed ₹${SECTION_80C_CAP.toLocaleString("en-IN")}`);
+  if (rest.section80C !== undefined && rest.section80C > SECTION_80C_VALIDATION_CAP) {
+    throw new AppError(400, "VALIDATION", `Section 80C cannot exceed ₹${SECTION_80C_VALIDATION_CAP.toLocaleString("en-IN")}`);
   }
 
   // Old-regime-only fields are cleared under NEW — see the schema comment on

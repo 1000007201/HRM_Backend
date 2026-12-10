@@ -1,31 +1,28 @@
 import type { ComponentType, TaxRegime } from "../../generated/prisma/client.js";
+import type { PtSlabEntry, StatutoryRates } from "./statutoryConfig.js";
 import { computeProfessionalTax } from "./ptSlabs.js";
-import { CESS_RATE, computeAnnualTax, financialYearFor, getTaxSlabs, SECTION_80C_CAP } from "./taxSlabs.js";
+import { computeAnnualTax } from "./taxSlabs.js";
+import { D, Decimal, dMax, dMin, round2, roundEsi, roundPf, roundPt, roundTds, ZERO } from "./rounding.js";
 
-// Pure — no DB, no clock, no config reads (see the CLAUDE.md convention for
-// derivation.ts/orgChart.ts/accrual.ts, and computeSalaryStructure for the
-// sibling pattern in the salary module). Called from payrollRuns.service.ts
-// once per employee inside the process transaction. All lookups (active
-// salary structure, LOP days, tax declaration, YTD figures) are resolved by
-// the caller and passed in — this function only computes.
+// Pure — no DB, no clock, no config reads. Called from payrollRuns.service.ts
+// once per employee inside the process transaction.
+
 export interface PayrollSalaryComponentInput {
   componentId: string;
-  /** SalaryComponent.code — the stable identifier used to find "Basic Pay"
-   *  for PF, since `name` is free text an admin can rename. */
   code: string;
   name: string;
   componentType: ComponentType;
-  monthlyAmount: number;
+  monthlyAmount: Decimal;
 }
 
 export interface PayrollTaxDeclarationInput {
   regime: TaxRegime;
-  previousEmployerIncome: number;
-  previousEmployerTds: number;
-  section80C: number;
-  section80D: number;
-  hraExemption: number;
-  otherDeductions: number;
+  previousEmployerIncome: Decimal;
+  previousEmployerTds: Decimal;
+  section80C: Decimal;
+  section80D: Decimal;
+  hraExemption: Decimal;
+  otherDeductions: Decimal;
 }
 
 export interface PayrollSettingsInput {
@@ -36,20 +33,31 @@ export interface PayrollSettingsInput {
   ptState: string | null;
 }
 
+export interface EmployeeStatutoryOverrides {
+  pfApplicable: boolean | null;
+  pfOnActualWages: boolean | null;
+  epsEligible: boolean | null;
+  esiApplicable: boolean | null;
+  ptApplicable: boolean | null;
+  vpfType: "NONE" | "PERCENT" | "AMOUNT";
+  vpfValue: Decimal | null;
+}
+
 export interface PayrollInput {
   employee: {
     id: string;
-    /** Only EARNING-type components from the active salary structure are
-     *  prorated (Pass 1) — deductions/contributions the engine itself
-     *  generates (PF/ESI/PT/TDS) come from the passes below, not from here. */
+    gender: string | null;
     salaryComponents: PayrollSalaryComponentInput[];
   };
   period: { month: number; year: number; daysInMonth: number };
-  lopDays: number;
+  paidDays: number;
   settings: PayrollSettingsInput;
+  employeeOverrides?: EmployeeStatutoryOverrides | null;
+  statutoryRates: StatutoryRates;
+  ptSlabs: PtSlabEntry[] | null;
   taxDeclaration: PayrollTaxDeclarationInput | null;
-  ytdEarnings: number;
-  ytdTdsDeducted: number;
+  ytdEarnings: Decimal;
+  ytdTdsDeducted: Decimal;
   monthsRemainingInFy: number;
 }
 
@@ -57,127 +65,175 @@ export interface PayrollComponentOutput {
   componentId: string | null;
   name: string;
   componentType: ComponentType;
-  amount: number;
+  amount: Decimal;
+}
+
+export interface PayrollWarning {
+  employeeId: string;
+  code: string;
+  message: string;
 }
 
 export interface PayrollOutput {
   paidDays: number;
   components: PayrollComponentOutput[];
-  grossEarnings: number;
-  totalDeductions: number;
-  netPay: number;
-  employerCost: number;
+  grossEarnings: Decimal;
+  totalDeductions: Decimal;
+  netPay: Decimal;
+  employerCost: Decimal;
+  warnings: PayrollWarning[];
 }
 
-// Frozen text for the statutory lines the engine itself generates (no
-// SalaryComponent row backs these — componentId is null). Exported so
-// ytd.ts can find prior TDS amounts by the same literal, keeping the two in
-// sync.
 export const STATUTORY_COMPONENT_NAMES = {
   EMPLOYEE_PF: "Employee PF",
-  EMPLOYER_PF: "Employer PF",
+  EMPLOYER_EPF: "Employer EPF",
+  EMPLOYER_EPS: "Employer EPS",
+  EMPLOYER_EDLI: "Employer EDLI",
+  EMPLOYER_PF_ADMIN: "PF Admin Charges",
   EMPLOYEE_ESI: "Employee ESI",
   EMPLOYER_ESI: "Employer ESI",
   PROFESSIONAL_TAX: "Professional Tax",
+  VPF: "Voluntary PF",
   TDS: "TDS",
 } as const;
 
-const PF_RATE = 0.12;
-const PF_WAGE_CEILING = 15000;
-const ESI_EMPLOYEE_RATE = 0.0075;
-const ESI_EMPLOYER_RATE = 0.0325;
-const ESI_GROSS_CEILING = 21000;
-
-const round2 = (value: number): number => Math.round(value * 100) / 100;
-
 export const computePayroll = (input: PayrollInput): PayrollOutput => {
-  const { employee, period, lopDays, settings, taxDeclaration, ytdEarnings, ytdTdsDeducted, monthsRemainingInFy } = input;
+  const { employee, period, paidDays, settings, employeeOverrides, statutoryRates, ptSlabs, taxDeclaration, ytdEarnings, ytdTdsDeducted, monthsRemainingInFy: monthsRemaining } = input;
+  const warnings: PayrollWarning[] = [];
+  const ov = employeeOverrides;
 
-  const paidDays = Math.max(0, period.daysInMonth - lopDays);
-  const prorationFactor = period.daysInMonth > 0 ? paidDays / period.daysInMonth : 0;
+  // Resolve effective flags: employee override (non-null) wins over org default.
+  const pfActive = ov?.pfApplicable ?? settings.pfEnabled;
+  const esiActive = ov?.esiApplicable ?? settings.esiEnabled;
+  const ptActive = ov?.ptApplicable ?? settings.ptEnabled;
+  const pfOnActual = ov?.pfOnActualWages ?? false;
+  const epsEligible = ov?.epsEligible ?? true;
+
+  const daysInMonth = D(period.daysInMonth);
+  const prorationFactor = daysInMonth.gt(ZERO) ? D(paidDays).div(daysInMonth) : ZERO;
 
   // Pass 1 — LOP proration of every EARNING component.
-  const earningComponents = employee.salaryComponents.filter((component) => component.componentType === "EARNING");
-  const components: PayrollComponentOutput[] = earningComponents.map((component) => ({
-    componentId: component.componentId,
-    name: component.name,
-    componentType: component.componentType,
-    amount: round2(component.monthlyAmount * prorationFactor),
+  const earningComponents = employee.salaryComponents.filter((c) => c.componentType === "EARNING");
+  const components: PayrollComponentOutput[] = earningComponents.map((c) => ({
+    componentId: c.componentId,
+    name: c.name,
+    componentType: c.componentType,
+    amount: round2(c.monthlyAmount.times(prorationFactor)),
   }));
 
-  const grossEarnings = round2(components.reduce((sum, component) => sum + component.amount, 0));
+  const grossEarnings = round2(components.reduce((sum, c) => sum.plus(c.amount), ZERO));
 
-  // Pass 2 — PF.
-  if (settings.pfEnabled) {
-    const basicComponent = earningComponents.find((component) => component.code.toUpperCase() === "BASIC");
-    const proratedBasic = basicComponent ? round2(basicComponent.monthlyAmount * prorationFactor) : 0;
-    const pfWageBase = settings.pfCeiling ? Math.min(proratedBasic, PF_WAGE_CEILING) : proratedBasic;
-    const employeePf = round2(pfWageBase * PF_RATE);
-    const employerPf = round2(pfWageBase * PF_RATE);
-    components.push(
-      { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF, componentType: "EMPLOYEE_DEDUCTION", amount: employeePf },
-      { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_PF, componentType: "EMPLOYER_CONTRIBUTION", amount: employerPf },
-    );
+  // Pass 2 — PF (employee) + EPF/EPS split (employer) + EDLI + admin charges.
+  if (pfActive) {
+    const { pf } = statutoryRates;
+    const basicComponent = earningComponents.find((c) => c.code.toUpperCase() === "BASIC");
+    const proratedBasic = basicComponent ? round2(basicComponent.monthlyAmount.times(prorationFactor)) : ZERO;
+    const useCeiling = settings.pfCeiling && !pfOnActual;
+    const pfWageBase = useCeiling ? dMin(proratedBasic, pf.wageCeiling) : proratedBasic;
+
+    const employeePf = roundPf(pfWageBase.times(pf.employeeRate));
+
+    if (epsEligible) {
+      const epsBase = dMin(pfWageBase, pf.epsCeiling);
+      const employerEps = roundPf(epsBase.times(pf.epsRate));
+      const totalEmployerPf = roundPf(pfWageBase.times(pf.employerRate));
+      const employerEpf = totalEmployerPf.minus(employerEps);
+      components.push(
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF, componentType: "EMPLOYEE_DEDUCTION", amount: employeePf },
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EPF, componentType: "EMPLOYER_CONTRIBUTION", amount: employerEpf },
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EPS, componentType: "EMPLOYER_CONTRIBUTION", amount: employerEps },
+      );
+    } else {
+      // No EPS — full employer PF goes to EPF.
+      const totalEmployerPf = roundPf(pfWageBase.times(pf.employerRate));
+      components.push(
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF, componentType: "EMPLOYEE_DEDUCTION", amount: employeePf },
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EPF, componentType: "EMPLOYER_CONTRIBUTION", amount: totalEmployerPf },
+      );
+    }
+
+    // EDLI: on min(pfWageBase, edliCeiling).
+    if (pf.edliRate.gt(ZERO)) {
+      const edliBase = dMin(pfWageBase, pf.edliCeiling);
+      const edli = roundPf(edliBase.times(pf.edliRate));
+      components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EDLI, componentType: "EMPLOYER_CONTRIBUTION", amount: edli });
+    }
+
+    // PF admin charges.
+    if (pf.adminChargeRate.gt(ZERO)) {
+      const adminCharge = roundPf(pfWageBase.times(pf.adminChargeRate));
+      components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_PF_ADMIN, componentType: "EMPLOYER_CONTRIBUTION", amount: adminCharge });
+    }
+
+    // VPF — voluntary additional PF by the employee.
+    if (ov && ov.vpfType !== "NONE" && ov.vpfValue && ov.vpfValue.gt(ZERO)) {
+      const vpfAmount = ov.vpfType === "PERCENT"
+        ? roundPf(proratedBasic.times(ov.vpfValue.div(100)))
+        : roundPf(ov.vpfValue);
+      if (vpfAmount.gt(ZERO)) {
+        components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.VPF, componentType: "EMPLOYEE_DEDUCTION", amount: vpfAmount });
+      }
+    }
   }
 
-  // Pass 3 — ESI, only below the gross ceiling.
-  if (settings.esiEnabled && grossEarnings <= ESI_GROSS_CEILING) {
+  // Pass 3 — ESI.
+  if (esiActive && grossEarnings.lte(statutoryRates.esi.grossCeiling)) {
+    const { esi } = statutoryRates;
     components.push(
-      {
-        componentId: null,
-        name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_ESI,
-        componentType: "EMPLOYEE_DEDUCTION",
-        amount: round2(grossEarnings * ESI_EMPLOYEE_RATE),
-      },
-      {
-        componentId: null,
-        name: STATUTORY_COMPONENT_NAMES.EMPLOYER_ESI,
-        componentType: "EMPLOYER_CONTRIBUTION",
-        amount: round2(grossEarnings * ESI_EMPLOYER_RATE),
-      },
+      { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_ESI, componentType: "EMPLOYEE_DEDUCTION", amount: roundEsi(grossEarnings.times(esi.employeeRate)) },
+      { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_ESI, componentType: "EMPLOYER_CONTRIBUTION", amount: roundEsi(grossEarnings.times(esi.employerRate)) },
     );
   }
 
   // Pass 4 — Professional Tax.
-  if (settings.ptEnabled && settings.ptState) {
-    const ptAmount = computeProfessionalTax(settings.ptState, grossEarnings, period.month);
-    if (ptAmount > 0) {
-      components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.PROFESSIONAL_TAX, componentType: "EMPLOYEE_DEDUCTION", amount: ptAmount });
+  if (ptActive) {
+    const ptAmount = computeProfessionalTax(ptSlabs, grossEarnings, period.month, employee.gender);
+    if (ptAmount === null) {
+      if (settings.ptState) {
+        warnings.push({ employeeId: employee.id, code: "PT_STATE_UNCONFIGURED", message: `No PT slabs configured for state ${settings.ptState} — PT not deducted` });
+      }
+    } else if (ptAmount.gt(ZERO)) {
+      components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.PROFESSIONAL_TAX, componentType: "EMPLOYEE_DEDUCTION", amount: roundPt(ptAmount) });
     }
   }
 
-  // Pass 5 — TDS. No declaration on file defaults to the NEW-regime slabs
-  // with every optional field at 0 (matches EmployeeTaxDeclaration.regime's
-  // schema default).
-  const regime = taxDeclaration?.regime ?? "NEW";
-  const financialYear = financialYearFor(period.month, period.year);
-  const slabConfig = getTaxSlabs(financialYear, regime);
+  // Pass 5 — TDS.
+  const regime: TaxRegime = taxDeclaration?.regime ?? "NEW";
+  const regimeConfig = statutoryRates.tds.regimes[regime];
 
-  const projectedAnnualGross = ytdEarnings + grossEarnings * monthsRemainingInFy;
-  let taxableIncome = projectedAnnualGross + (taxDeclaration?.previousEmployerIncome ?? 0) - slabConfig.standardDeduction;
+  const projectedAnnualGross = ytdEarnings.plus(grossEarnings.times(monthsRemaining));
+  let taxableIncome = projectedAnnualGross
+    .plus(taxDeclaration?.previousEmployerIncome ?? ZERO)
+    .minus(regimeConfig.standardDeduction);
+
   if (regime === "OLD" && taxDeclaration) {
-    taxableIncome -=
-      Math.min(taxDeclaration.section80C, SECTION_80C_CAP) +
-      taxDeclaration.section80D +
-      taxDeclaration.hraExemption +
-      taxDeclaration.otherDeductions;
+    const section80c = dMin(taxDeclaration.section80C, statutoryRates.tds.section80cCap);
+    const section80d = dMin(taxDeclaration.section80D, statutoryRates.tds.section80dCap);
+    taxableIncome = taxableIncome
+      .minus(section80c)
+      .minus(section80d)
+      .minus(taxDeclaration.hraExemption)
+      .minus(taxDeclaration.otherDeductions);
   }
-  taxableIncome = Math.max(0, taxableIncome);
+  taxableIncome = dMax(ZERO, taxableIncome);
 
-  const annualTaxWithCess = computeAnnualTax(taxableIncome, slabConfig.slabs) * (1 + CESS_RATE);
-  const tdsAlreadyPaid = (taxDeclaration?.previousEmployerTds ?? 0) + ytdTdsDeducted;
-  const remainingTax = annualTaxWithCess - tdsAlreadyPaid;
-  const monthlyTds = remainingTax <= 0 || monthsRemainingInFy <= 0 ? 0 : round2(remainingTax / monthsRemainingInFy);
-  if (monthlyTds > 0) {
+  const annualTax = computeAnnualTax(taxableIncome, regimeConfig, statutoryRates.tds.cessRate);
+  const tdsAlreadyPaid = (taxDeclaration?.previousEmployerTds ?? ZERO).plus(ytdTdsDeducted);
+  const remainingTax = annualTax.minus(tdsAlreadyPaid);
+  const monthlyTds = remainingTax.lte(ZERO) || monthsRemaining <= 0
+    ? ZERO
+    : roundTds(remainingTax.div(monthsRemaining));
+
+  if (monthlyTds.gt(ZERO)) {
     components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.TDS, componentType: "EMPLOYEE_DEDUCTION", amount: monthlyTds });
   }
 
   // Pass 6 — Totals.
   const totalDeductions = round2(
-    components.filter((component) => component.componentType === "EMPLOYEE_DEDUCTION").reduce((sum, component) => sum + component.amount, 0),
+    components.filter((c) => c.componentType === "EMPLOYEE_DEDUCTION").reduce((sum, c) => sum.plus(c.amount), ZERO),
   );
   const totalEmployerContributions = round2(
-    components.filter((component) => component.componentType === "EMPLOYER_CONTRIBUTION").reduce((sum, component) => sum + component.amount, 0),
+    components.filter((c) => c.componentType === "EMPLOYER_CONTRIBUTION").reduce((sum, c) => sum.plus(c.amount), ZERO),
   );
 
   return {
@@ -185,7 +241,8 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
     components,
     grossEarnings,
     totalDeductions,
-    netPay: round2(grossEarnings - totalDeductions),
-    employerCost: round2(grossEarnings + totalEmployerContributions),
+    netPay: round2(grossEarnings.minus(totalDeductions)),
+    employerCost: round2(grossEarnings.plus(totalEmployerContributions)),
+    warnings,
   };
 };

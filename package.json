@@ -13,7 +13,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "auth:generate": "npx auth@latest generate -y",
     "seed:prod": "node dist/seed.js",
-    "test": "node --import tsx --test src/**/*.test.ts"
+    "test": "node --import tsx --test 'src/**/*.test.ts'"
   },
   "repository": {
     "type": "git",
@@ -37,13 +37,14 @@
     "@prisma/client": "^7.9.1",
     "archiver": "^8.0.0",
     "better-auth": "^1.6.25",
+    "decimal.js": "^10.6.0",
     "dotenv": "^17.4.2",
     "fastify": "^5.10.0",
     "fastify-plugin": "^6.0.0",
     "pdfmake": "^0.3.11",
     "pg-boss": "^12.33.6",
-    "resend": "^6.18.1",
     "prisma": "^7.9.1",
+    "resend": "^6.18.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {

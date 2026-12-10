@@ -1,4 +1,4 @@
-import type { LopBasis, PrismaClient } from "../../generated/prisma/client.js";
+import type { LopBasis, LopSource, PrismaClient } from "../../generated/prisma/client.js";
 
 export interface UpdatePayrollSettingsParams {
   organizationId: string;
@@ -8,6 +8,7 @@ export interface UpdatePayrollSettingsParams {
   ptEnabled?: boolean;
   ptState?: string | null;
   lopBasis?: LopBasis;
+  lopSource?: LopSource;
 }
 
 // Created lazily on first read/write via upsert rather than seeded at

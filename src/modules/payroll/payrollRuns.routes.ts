@@ -9,6 +9,7 @@ import {
   cancelPayrollRun,
   createPayrollRun,
   getPayrollRun,
+  getPreRunWarnings,
   listPayrollRuns,
   markPayrollRunPaid,
   processPayrollRun,
@@ -46,6 +47,14 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
 
     const run = await getPayrollRun(prisma, { organizationId, runId: id });
     return ok({ run });
+  });
+
+  app.get("/payroll-runs/:id/warnings", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+    const { organizationId } = request.auth;
+    const { id } = runIdParamSchema.parse(request.params);
+
+    const warnings = await getPreRunWarnings(prisma, { organizationId, runId: id });
+    return ok({ warnings });
   });
 
   app.post("/payroll-runs/:id/process", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {

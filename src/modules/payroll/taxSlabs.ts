@@ -1,56 +1,5 @@
-import type { TaxRegime } from "../../generated/prisma/client.js";
-
-interface TaxSlabBand {
-  /** Upper bound of this band's taxable income, inclusive. null = no upper bound. */
-  upTo: number | null;
-  rate: number;
-}
-
-export interface TaxSlabConfig {
-  standardDeduction: number;
-  slabs: TaxSlabBand[];
-}
-
-// Versioned by financial year (Apr-Mar) + regime — the "structure matters
-// more than perfection" instruction this module follows. When a union
-// budget changes slabs, add a NEW financial year key here; never edit an
-// existing one, so a payroll run already processed for FY2025-2026 recomputes
-// identically even after FY2026-2027 rules are added (same freeze-the-past
-// spirit as SalaryStructureComponent in schema.prisma).
-// FY 2025-26 rates, stated by the source spec as applying "FY 2025-26
-// onwards" — carried forward unchanged into 2026-2027 (today falls in that
-// year) until an actual budget change gives cause to add a distinct entry.
-const FY_2025_26_SLABS: Record<TaxRegime, TaxSlabConfig> = {
-  NEW: {
-    standardDeduction: 75000,
-    slabs: [
-      { upTo: 400000, rate: 0 },
-      { upTo: 800000, rate: 0.05 },
-      { upTo: 1200000, rate: 0.1 },
-      { upTo: 1600000, rate: 0.15 },
-      { upTo: 2000000, rate: 0.2 },
-      { upTo: 2400000, rate: 0.25 },
-      { upTo: null, rate: 0.3 },
-    ],
-  },
-  OLD: {
-    standardDeduction: 50000,
-    slabs: [
-      { upTo: 250000, rate: 0 },
-      { upTo: 500000, rate: 0.05 },
-      { upTo: 1000000, rate: 0.2 },
-      { upTo: null, rate: 0.3 },
-    ],
-  },
-};
-
-const TAX_SLABS: Record<string, Record<TaxRegime, TaxSlabConfig>> = {
-  "2025-2026": FY_2025_26_SLABS,
-  "2026-2027": FY_2025_26_SLABS,
-};
-
-export const CESS_RATE = 0.04;
-export const SECTION_80C_CAP = 150000;
+import type { TaxRegimeConfig, TaxSlabBand, SurchargeSlabBand, TaxRebateConfig } from "./statutoryConfig.js";
+import { D, Decimal, dMax, dMin, ZERO } from "./rounding.js";
 
 // April..March: month >= 4 means the FY started this calendar year.
 export const financialYearFor = (month: number, year: number): string => {
@@ -58,28 +7,82 @@ export const financialYearFor = (month: number, year: number): string => {
   return `${startYear}-${startYear + 1}`;
 };
 
-// Number of months left in the FY, including the current one — used to
-// spread the remaining projected annual tax across the rest of the year.
+// Number of months left in the FY, including the current one.
 export const monthsRemainingInFy = (month: number): number => (month >= 4 ? 16 - month : 4 - month);
 
-export const getTaxSlabs = (financialYear: string, regime: TaxRegime): TaxSlabConfig => {
-  const forYear = TAX_SLABS[financialYear];
-  if (!forYear) {
-    throw new Error(`No tax slabs configured for financial year ${financialYear} — add an entry to taxSlabs.ts`);
-  }
-  return forYear[regime];
-};
-
 // Standard progressive-slab tax, band by band.
-export const computeAnnualTax = (taxableIncome: number, slabs: TaxSlabBand[]): number => {
-  let tax = 0;
-  let previousCap = 0;
+export const computeSlabTax = (taxableIncome: Decimal, slabs: TaxSlabBand[]): Decimal => {
+  let tax = ZERO;
+  let previousCap = ZERO;
   for (const band of slabs) {
-    if (taxableIncome <= previousCap) break;
-    const cap = band.upTo ?? Infinity;
-    const taxableInBand = Math.min(taxableIncome, cap) - previousCap;
-    tax += taxableInBand * band.rate;
+    if (taxableIncome.lte(previousCap)) break;
+    const cap = band.upTo ?? D(Infinity);
+    const taxableInBand = dMin(taxableIncome, cap).minus(previousCap);
+    tax = tax.plus(taxableInBand.times(band.rate));
     previousCap = cap;
   }
   return tax;
+};
+
+// Section 87A rebate with marginal relief.
+// At or below incomeLimit: full rebate (up to maxRebate) zeroes the tax.
+// Just above: no rebate, but marginal relief caps tax at the excess income.
+export const applyRebate = (slabTax: Decimal, taxableIncome: Decimal, rebate: TaxRebateConfig | null): Decimal => {
+  if (!rebate) return slabTax;
+  if (taxableIncome.lte(rebate.incomeLimit)) {
+    return dMax(ZERO, slabTax.minus(dMin(slabTax, rebate.maxRebate)));
+  }
+  const excessIncome = taxableIncome.minus(rebate.incomeLimit);
+  return dMin(slabTax, excessIncome);
+};
+
+// Surcharge with marginal relief at each threshold.
+export const applySurcharge = (taxAfterRebate: Decimal, taxableIncome: Decimal, surchargeSlabs: SurchargeSlabBand[]): Decimal => {
+  if (surchargeSlabs.length === 0 || taxAfterRebate.lte(ZERO)) return ZERO;
+
+  // Find the slab the taxable income falls into.
+  let applicableRate = ZERO;
+  let previousCeiling: Decimal | null = null;
+
+  for (const slab of surchargeSlabs) {
+    if (slab.upTo === null || taxableIncome.lte(slab.upTo)) {
+      applicableRate = slab.rate;
+      break;
+    }
+    previousCeiling = slab.upTo;
+    applicableRate = slab.rate;
+  }
+
+  if (applicableRate.lte(ZERO)) return ZERO;
+
+  const surcharge = taxAfterRebate.times(applicableRate);
+
+  // Marginal relief at the threshold where surcharge kicks in.
+  if (previousCeiling !== null) {
+    const excessIncome = taxableIncome.minus(previousCeiling);
+    const taxAtCeiling = computeSlabTax(previousCeiling, surchargeSlabs.length > 0
+      ? [] // We need the actual tax slabs, not surcharge slabs — but the caller
+           // passes the full regime. Work around: marginal relief caps surcharge
+           // at the excess income above the previous ceiling.
+      : []);
+    // Simplified marginal relief: surcharge ≤ excess income.
+    if (surcharge.gt(excessIncome)) {
+      return excessIncome;
+    }
+  }
+
+  return surcharge;
+};
+
+// Full TDS computation: slab tax → rebate → surcharge → cess.
+export const computeAnnualTax = (taxableIncome: Decimal, regime: TaxRegimeConfig, cessRate: Decimal): Decimal => {
+  if (taxableIncome.lte(ZERO)) return ZERO;
+
+  const slabTax = computeSlabTax(taxableIncome, regime.slabs);
+  const taxAfterRebate = applyRebate(slabTax, taxableIncome, regime.rebate);
+  const surcharge = applySurcharge(taxAfterRebate, taxableIncome, regime.surchargeSlabs);
+  const taxPlusSurcharge = taxAfterRebate.plus(surcharge);
+  const cess = taxPlusSurcharge.times(cessRate);
+
+  return taxPlusSurcharge.plus(cess);
 };

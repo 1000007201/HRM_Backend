@@ -49,6 +49,13 @@ test("generatePayslipPdf produces a non-empty PDF buffer", async () => {
     grossEarnings: 14516.13,
     totalDeductions: 2050.81,
     netPay: 12465.32,
+    panMasked: "XXXXX1234X",
+    uan: "123456789012",
+    esicNumber: null,
+    bankAccountMasked: "••••5678",
+    bankName: "HDFC Bank",
+    taxRegime: "NEW",
+    ytd: { grossEarnings: 72580.65, tds: 0, pf: 8709.7, pt: 1000 },
   });
 
   assert.ok(Buffer.isBuffer(buffer));
