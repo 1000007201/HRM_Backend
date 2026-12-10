@@ -31,6 +31,9 @@ import { payslipRoutes } from "./modules/payroll/payslips.routes.js";
 import { taxDeclarationRoutes } from "./modules/payroll/taxDeclaration.routes.js";
 import { statutoryInfoRoutes } from "./modules/employees/statutoryInfo.routes.js";
 import { statutoryBulkImportRoutes } from "./modules/employees/statutoryBulkImport.routes.js";
+import { openingBalanceRoutes } from "./modules/payroll/openingBalance.routes.js";
+import { adjustmentRoutes } from "./modules/payroll/adjustment.routes.js";
+import { auditLogRoutes } from "./modules/payroll/auditLog.routes.js";
 
 export const buildApp = (): FastifyInstance => {
   const app = Fastify({
@@ -87,6 +90,9 @@ export const buildApp = (): FastifyInstance => {
       api.register(taxDeclarationRoutes);
       api.register(statutoryInfoRoutes);
       api.register(statutoryBulkImportRoutes);
+      api.register(openingBalanceRoutes);
+      api.register(adjustmentRoutes);
+      api.register(auditLogRoutes);
     },
     { prefix: "/api" },
   );

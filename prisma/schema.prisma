@@ -103,6 +103,8 @@ model Organization {
   employeeStatutoryInfos EmployeeStatutoryInfo[]
   auditLogs              AuditLog[]
   bankChangeRequests     BankChangeRequest[]
+  openingBalances        PayrollOpeningBalance[]
+  payrollAdjustments     PayrollAdjustment[]
 
   @@unique([slug])
   @@map("organization")
@@ -255,6 +257,9 @@ model Employee {
   statutoryInfo                   EmployeeStatutoryInfo?
   bankChangeRequests              BankChangeRequest[]     @relation("BankChangeRequestsByEmployee")
   submittedBankChangeRequests     BankChangeRequest[]     @relation("BankChangeRequestsDecidedBy")
+  openingBalances                 PayrollOpeningBalance[]
+  payrollAdjustments              PayrollAdjustment[]
+  createdAdjustments              PayrollAdjustment[]     @relation("AdjustmentCreatedBy")
 
   @@unique([organizationId, email])
   @@unique([organizationId, employeeCode])
@@ -897,9 +902,10 @@ model PayrollRun {
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
-  organization Organization @relation(fields: [organizationId], references: [id])
-  approvedBy   Employee?    @relation("PayrollRunApprovedBy", fields: [approvedById], references: [id])
+  organization Organization       @relation(fields: [organizationId], references: [id])
+  approvedBy   Employee?          @relation("PayrollRunApprovedBy", fields: [approvedById], references: [id])
   payslips     Payslip[]
+  adjustments  PayrollAdjustment[]
 
   @@index([organizationId, month, year])
   @@index([organizationId, status])
@@ -979,6 +985,76 @@ model EmployeeTaxDeclaration {
   employee     Employee     @relation(fields: [employeeId], references: [id])
 
   @@unique([employeeId, financialYear])
+  @@index([organizationId])
+}
+
+// Mid-year go-live: captures YTD figures from before the system processed
+// payroll. Used in TDS projection and YTD display. One per employee per FY.
+model PayrollOpeningBalance {
+  id               String   @id @default(cuid())
+  organizationId   String
+  employeeId       String
+  financialYear    String
+  upToMonth        Int
+  grossEarnings    Decimal  @db.Decimal(14, 2)
+  taxableIncome    Decimal  @db.Decimal(14, 2)
+  tdsDeducted      Decimal  @db.Decimal(14, 2)
+  pfEmployee       Decimal  @db.Decimal(14, 2) @default(0)
+  vpf              Decimal  @db.Decimal(14, 2) @default(0)
+  esiEmployee      Decimal  @db.Decimal(14, 2) @default(0)
+  ptPaid           Decimal  @db.Decimal(14, 2) @default(0)
+  componentBreakup Json?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  employee     Employee     @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, financialYear])
+  @@index([organizationId])
+}
+
+enum AdjustmentType {
+  ONE_TIME_EARNING
+  ONE_TIME_DEDUCTION
+  ARREAR
+  TDS_OVERRIDE
+}
+
+enum AdjustmentSource {
+  MANUAL
+  SYSTEM
+}
+
+// One-off payroll entries: bonuses, deductions, arrears from salary revisions,
+// or TDS overrides. Linked to a specific run; survive reprocessing.
+model PayrollAdjustment {
+  id               String           @id @default(cuid())
+  organizationId   String
+  employeeId       String
+  payrollRunId     String
+  type             AdjustmentType
+  componentCode    String?
+  label            String
+  amount           Decimal          @db.Decimal(14, 2)
+  isTaxable        Boolean          @default(true)
+  isPfApplicable   Boolean          @default(false)
+  isEsiApplicable  Boolean          @default(false)
+  reason           String
+  source           AdjustmentSource @default(MANUAL)
+  arrearPeriodFrom DateTime?        @db.Date
+  arrearPeriodTo   DateTime?        @db.Date
+  metadata         Json?
+  createdById      String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  employee     Employee     @relation(fields: [employeeId], references: [id])
+  payrollRun   PayrollRun   @relation(fields: [payrollRunId], references: [id])
+  createdBy    Employee?    @relation("AdjustmentCreatedBy", fields: [createdById], references: [id])
+
+  @@index([payrollRunId, employeeId])
   @@index([organizationId])
 }
 

@@ -29,7 +29,7 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
     const { organizationId } = request.auth;
     const body = createRunSchema.parse(request.body);
 
-    const run = await createPayrollRun(prisma, { organizationId, ...body });
+    const run = await createPayrollRun(prisma, { organizationId, actorEmployeeId: request.auth.employeeId, ...body });
     reply.status(201);
     return ok({ run });
   });
@@ -58,20 +58,18 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
   });
 
   app.post("/payroll-runs/:id/process", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
-    const { organizationId } = request.auth;
+    const { organizationId, employeeId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
-    const run = await processPayrollRun(prisma, { organizationId, runId: id });
+    const run = await processPayrollRun(prisma, { organizationId, runId: id, actorEmployeeId: employeeId });
     return ok({ run });
   });
 
-  // Same guard/behavior as /process — reprocessing is just re-triggering the
-  // computation from REVIEW instead of DRAFT. See processPayrollRun.
   app.post("/payroll-runs/:id/reprocess", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
-    const { organizationId } = request.auth;
+    const { organizationId, employeeId } = request.auth;
     const { id } = runIdParamSchema.parse(request.params);
 
-    const run = await processPayrollRun(prisma, { organizationId, runId: id });
+    const run = await processPayrollRun(prisma, { organizationId, runId: id, actorEmployeeId: employeeId });
     return ok({ run });
   });
 

@@ -43,6 +43,16 @@ export interface EmployeeStatutoryOverrides {
   vpfValue: Decimal | null;
 }
 
+export interface PayrollAdjustmentInput {
+  id: string;
+  type: "ONE_TIME_EARNING" | "ONE_TIME_DEDUCTION" | "ARREAR" | "TDS_OVERRIDE";
+  label: string;
+  amount: Decimal;
+  isTaxable: boolean;
+  isPfApplicable: boolean;
+  isEsiApplicable: boolean;
+}
+
 export interface PayrollInput {
   employee: {
     id: string;
@@ -53,6 +63,7 @@ export interface PayrollInput {
   paidDays: number;
   settings: PayrollSettingsInput;
   employeeOverrides?: EmployeeStatutoryOverrides | null;
+  adjustments?: PayrollAdjustmentInput[];
   statutoryRates: StatutoryRates;
   ptSlabs: PtSlabEntry[] | null;
   taxDeclaration: PayrollTaxDeclarationInput | null;
@@ -81,6 +92,7 @@ export interface PayrollOutput {
   totalDeductions: Decimal;
   netPay: Decimal;
   employerCost: Decimal;
+  computedTds: Decimal;
   warnings: PayrollWarning[];
 }
 
@@ -98,9 +110,10 @@ export const STATUTORY_COMPONENT_NAMES = {
 } as const;
 
 export const computePayroll = (input: PayrollInput): PayrollOutput => {
-  const { employee, period, paidDays, settings, employeeOverrides, statutoryRates, ptSlabs, taxDeclaration, ytdEarnings, ytdTdsDeducted, monthsRemainingInFy: monthsRemaining } = input;
+  const { employee, period, paidDays, settings, employeeOverrides, adjustments, statutoryRates, ptSlabs, taxDeclaration, ytdEarnings, ytdTdsDeducted, monthsRemainingInFy: monthsRemaining } = input;
   const warnings: PayrollWarning[] = [];
   const ov = employeeOverrides;
+  const adj = adjustments ?? [];
 
   // Resolve effective flags: employee override (non-null) wins over org default.
   const pfActive = ov?.pfApplicable ?? settings.pfEnabled;
@@ -121,15 +134,26 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
     amount: round2(c.monthlyAmount.times(prorationFactor)),
   }));
 
-  const grossEarnings = round2(components.reduce((sum, c) => sum.plus(c.amount), ZERO));
+  // Pass 1b — Earning adjustments (ONE_TIME_EARNING, ARREAR).
+  const earningAdj = adj.filter((a) => a.type === "ONE_TIME_EARNING" || a.type === "ARREAR");
+  for (const a of earningAdj) {
+    components.push({ componentId: null, name: a.label, componentType: "EARNING", amount: round2(a.amount) });
+  }
+
+  const grossEarnings = round2(components.filter((c) => c.componentType === "EARNING").reduce((sum, c) => sum.plus(c.amount), ZERO));
+
+  // Extra PF-applicable amounts from adjustments.
+  const adjPfExtra = round2(earningAdj.filter((a) => a.isPfApplicable).reduce((s, a) => s.plus(a.amount), ZERO));
 
   // Pass 2 — PF (employee) + EPF/EPS split (employer) + EDLI + admin charges.
   if (pfActive) {
     const { pf } = statutoryRates;
     const basicComponent = earningComponents.find((c) => c.code.toUpperCase() === "BASIC");
     const proratedBasic = basicComponent ? round2(basicComponent.monthlyAmount.times(prorationFactor)) : ZERO;
+    // confirm with CA: PF on arrears — computed on current month's wage base including PF-applicable adjustments
+    const pfBasicPlusAdj = proratedBasic.plus(adjPfExtra);
     const useCeiling = settings.pfCeiling && !pfOnActual;
-    const pfWageBase = useCeiling ? dMin(proratedBasic, pf.wageCeiling) : proratedBasic;
+    const pfWageBase = useCeiling ? dMin(pfBasicPlusAdj, pf.wageCeiling) : pfBasicPlusAdj;
 
     const employeePf = roundPf(pfWageBase.times(pf.employeeRate));
 
@@ -176,7 +200,7 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
     }
   }
 
-  // Pass 3 — ESI.
+  // Pass 3 — ESI. grossEarnings already includes earning adjustments.
   if (esiActive && grossEarnings.lte(statutoryRates.esi.grossCeiling)) {
     const { esi } = statutoryRates;
     components.push(
@@ -198,10 +222,18 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
   }
 
   // Pass 5 — TDS.
+  const tdsOverride = adj.find((a) => a.type === "TDS_OVERRIDE");
   const regime: TaxRegime = taxDeclaration?.regime ?? "NEW";
   const regimeConfig = statutoryRates.tds.regimes[regime];
 
-  const projectedAnnualGross = ytdEarnings.plus(grossEarnings.times(monthsRemaining));
+  // Taxable one-time amounts are added as a lump sum (not multiplied by remaining months).
+  const taxableOneTimeAmount = adj
+    .filter((a) => (a.type === "ONE_TIME_EARNING" || a.type === "ARREAR") && a.isTaxable)
+    .reduce((sum, a) => sum.plus(a.amount), ZERO);
+
+  const projectedAnnualGross = ytdEarnings
+    .plus(grossEarnings.minus(taxableOneTimeAmount).times(monthsRemaining))
+    .plus(taxableOneTimeAmount);
   let taxableIncome = projectedAnnualGross
     .plus(taxDeclaration?.previousEmployerIncome ?? ZERO)
     .minus(regimeConfig.standardDeduction);
@@ -220,12 +252,18 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
   const annualTax = computeAnnualTax(taxableIncome, regimeConfig, statutoryRates.tds.cessRate);
   const tdsAlreadyPaid = (taxDeclaration?.previousEmployerTds ?? ZERO).plus(ytdTdsDeducted);
   const remainingTax = annualTax.minus(tdsAlreadyPaid);
-  const monthlyTds = remainingTax.lte(ZERO) || monthsRemaining <= 0
+  const computedMonthlyTds = remainingTax.lte(ZERO) || monthsRemaining <= 0
     ? ZERO
     : roundTds(remainingTax.div(monthsRemaining));
 
+  const monthlyTds = tdsOverride ? round2(tdsOverride.amount) : computedMonthlyTds;
   if (monthlyTds.gt(ZERO)) {
     components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.TDS, componentType: "EMPLOYEE_DEDUCTION", amount: monthlyTds });
+  }
+
+  // Pass 5b — One-time deduction adjustments.
+  for (const a of adj.filter((a) => a.type === "ONE_TIME_DEDUCTION")) {
+    components.push({ componentId: null, name: a.label, componentType: "EMPLOYEE_DEDUCTION", amount: round2(a.amount) });
   }
 
   // Pass 6 — Totals.
@@ -243,6 +281,7 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
     totalDeductions,
     netPay: round2(grossEarnings.minus(totalDeductions)),
     employerCost: round2(grossEarnings.plus(totalEmployerContributions)),
+    computedTds: computedMonthlyTds,
     warnings,
   };
 };

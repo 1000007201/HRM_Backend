@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
-import { computePayroll, type PayrollSalaryComponentInput, type EmployeeStatutoryOverrides } from "./engine.js";
+import { computePayroll, type PayrollSalaryComponentInput, type EmployeeStatutoryOverrides, type PayrollAdjustmentInput } from "./engine.js";
 import { computeLopAndPaidDays } from "./lopDays.js";
 import { getYtdFigures } from "./ytd.js";
 import { financialYearFor, monthsRemainingInFy } from "./taxSlabs.js";
@@ -8,8 +8,159 @@ import { getOrCreatePayrollSettings } from "./payrollSettings.service.js";
 import { getStatutoryRatesForPeriod, getPtSlabsForPeriod } from "./statutoryConfig.service.js";
 import { D, ZERO } from "./rounding.js";
 
+import { writeAuditLog } from "../employees/auditLog.service.js";
+
+type TxClient = Prisma.TransactionClient;
+
 const PROCESSING_TIMEOUT_MS = 10 * 60 * 1000;
 const PROCESS_TRANSACTION_TIMEOUT_MS = 5 * 60 * 1000;
+
+// Arrears from retrospective salary revisions. Idempotent: deletes prior SYSTEM
+// arrears for this run then recomputes. Only covers months in the same FY.
+const generateSystemArrears = async (
+  tx: TxClient,
+  params: { organizationId: string; runId: string; month: number; year: number; employees: { id: string; fullName: string }[] },
+) => {
+  const { organizationId, runId, month, year, employees } = params;
+
+  // Delete prior SYSTEM arrears for this run (idempotent on reprocess).
+  await tx.payrollAdjustment.deleteMany({
+    where: { payrollRunId: runId, organizationId, source: "SYSTEM", type: "ARREAR" },
+  });
+
+  const fyStart = month >= 4 ? year : year - 1;
+  const periodDate = new Date(Date.UTC(year, month - 1, 1));
+
+  for (const employee of employees) {
+    // Find the current active structure.
+    const currentStructure = await tx.salaryStructure.findFirst({
+      where: { employeeId: employee.id, effectiveTo: null },
+      include: { components: { include: { component: true } } },
+    });
+    if (!currentStructure) continue;
+
+    // Find the previous structure (the one this structure replaced).
+    const previousStructure = await tx.salaryStructure.findFirst({
+      where: { employeeId: employee.id, effectiveTo: { not: null }, id: { not: currentStructure.id } },
+      orderBy: { effectiveFrom: "desc" },
+      include: { components: { include: { component: true } } },
+    });
+    if (!previousStructure) continue;
+
+    // Only process if the revision's effectiveFrom is before the current run month.
+    if (currentStructure.effectiveFrom >= periodDate) continue;
+
+    // Check for closed months in this FY that the new structure should have covered.
+    const paidPayslips = await tx.payslip.findMany({
+      where: {
+        employeeId: employee.id,
+        payrollRun: {
+          organizationId,
+          status: { in: ["APPROVED", "PAID"] },
+          OR: [
+            { year: fyStart, month: { gte: 4 } },
+            { year: fyStart + 1, month: { lte: 3 } },
+          ],
+        },
+      },
+      include: {
+        components: { where: { componentType: "EARNING" } },
+        payrollRun: { select: { month: true, year: true } },
+      },
+    });
+
+    // Only consider payslips for months from effectiveFrom onward.
+    const revisionMonth = currentStructure.effectiveFrom.getUTCMonth() + 1;
+    const revisionYear = currentStructure.effectiveFrom.getUTCFullYear();
+    const arrearPayslips = paidPayslips.filter((ps) => {
+      const psDate = new Date(Date.UTC(ps.payrollRun.year, ps.payrollRun.month - 1, 1));
+      return psDate >= currentStructure.effectiveFrom && psDate < periodDate;
+    });
+
+    if (arrearPayslips.length === 0) continue;
+
+    // Compute component-wise arrears.
+    const newComponentMap = new Map(
+      currentStructure.components
+        .filter((c) => c.component.componentType === "EARNING")
+        .map((c) => [c.component.code.toUpperCase(), c.monthlyAmount]),
+    );
+
+    let totalArrears = new Prisma.Decimal(0);
+    const monthBreakdown: Record<string, number> = {};
+
+    for (const ps of arrearPayslips) {
+      const paidDays = ps.paidDays;
+      const daysInMonth = ps.daysInMonth;
+      const factor = daysInMonth > 0 ? paidDays / daysInMonth : 0;
+
+      let monthDiff = new Prisma.Decimal(0);
+      for (const paid of ps.components) {
+        const code = paid.name.toUpperCase();
+        const newMonthly = newComponentMap.get(code);
+        if (newMonthly) {
+          const expectedProrated = newMonthly.mul(factor);
+          const diff = expectedProrated.minus(paid.amount);
+          if (diff.greaterThan(0)) monthDiff = monthDiff.plus(diff);
+        }
+      }
+
+      // Also check for new components not in old payslip.
+      const paidCodes = new Set(ps.components.map((c) => c.name.toUpperCase()));
+      for (const [code, newMonthly] of newComponentMap) {
+        if (!paidCodes.has(code)) {
+          monthDiff = monthDiff.plus(newMonthly.mul(factor));
+        }
+      }
+
+      if (monthDiff.greaterThan(0)) {
+        totalArrears = totalArrears.plus(monthDiff);
+        monthBreakdown[`${ps.payrollRun.year}-${String(ps.payrollRun.month).padStart(2, "0")}`] = monthDiff.toNumber();
+      }
+    }
+
+    if (totalArrears.greaterThan(0)) {
+      // confirm with CA: PF/ESI on arrears — per original month's wages and ceilings
+      const arrearFrom = arrearPayslips.reduce(
+        (min, ps) => {
+          const d = new Date(Date.UTC(ps.payrollRun.year, ps.payrollRun.month - 1, 1));
+          return d < min ? d : min;
+        },
+        new Date(Date.UTC(year, month - 1, 1)),
+      );
+      const arrearTo = arrearPayslips.reduce(
+        (max, ps) => {
+          const d = new Date(Date.UTC(ps.payrollRun.year, ps.payrollRun.month - 1, 1));
+          return d > max ? d : max;
+        },
+        arrearFrom,
+      );
+
+      // Cross-FY arrears: out of scope — warn instead.
+      const arrearFyStart = arrearFrom.getUTCMonth() >= 3 ? arrearFrom.getUTCFullYear() : arrearFrom.getUTCFullYear() - 1;
+      if (arrearFyStart !== fyStart) continue;
+
+      await tx.payrollAdjustment.create({
+        data: {
+          organizationId,
+          payrollRunId: runId,
+          employeeId: employee.id,
+          type: "ARREAR",
+          label: `Salary Revision Arrears (${Object.keys(monthBreakdown).join(", ")})`,
+          amount: totalArrears,
+          isTaxable: true,
+          isPfApplicable: true,
+          isEsiApplicable: false,
+          reason: `System-generated arrears from salary revision effective ${currentStructure.effectiveFrom.toISOString().slice(0, 10)}`,
+          source: "SYSTEM",
+          arrearPeriodFrom: arrearFrom,
+          arrearPeriodTo: arrearTo,
+          metadata: { monthBreakdown, revisionEffectiveFrom: currentStructure.effectiveFrom.toISOString().slice(0, 10) } as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
+  }
+};
 
 export interface CreatePayrollRunParams {
   organizationId: string;
@@ -17,8 +168,12 @@ export interface CreatePayrollRunParams {
   year: number;
 }
 
-export const createPayrollRun = async (prisma: PrismaClient, params: CreatePayrollRunParams) => {
-  const { organizationId, month, year } = params;
+export interface CreatePayrollRunFullParams extends CreatePayrollRunParams {
+  actorEmployeeId: string;
+}
+
+export const createPayrollRun = async (prisma: PrismaClient, params: CreatePayrollRunFullParams) => {
+  const { organizationId, month, year, actorEmployeeId } = params;
   if (month < 1 || month > 12) {
     throw new AppError(400, "VALIDATION", "month must be between 1 and 12");
   }
@@ -33,7 +188,18 @@ export const createPayrollRun = async (prisma: PrismaClient, params: CreatePayro
     throw new AppError(409, "CONFLICT", "A payroll run already exists for this month");
   }
 
-  return prisma.payrollRun.create({ data: { organizationId, month, year, status: "DRAFT" } });
+  const run = await prisma.payrollRun.create({ data: { organizationId, month, year, status: "DRAFT" } });
+
+  await writeAuditLog(prisma, {
+    organizationId,
+    actorEmployeeId,
+    action: "payroll_run.create",
+    entityType: "PayrollRun",
+    entityId: run.id,
+    metadata: { month, year },
+  });
+
+  return run;
 };
 
 export const listPayrollRuns = async (
@@ -66,8 +232,8 @@ export const getPayrollRun = async (prisma: PrismaClient, params: { organization
   return run;
 };
 
-export const processPayrollRun = async (prisma: PrismaClient, params: { organizationId: string; runId: string }) => {
-  const { organizationId, runId } = params;
+export const processPayrollRun = async (prisma: PrismaClient, params: { organizationId: string; runId: string; actorEmployeeId: string }) => {
+  const { organizationId, runId, actorEmployeeId } = params;
 
   const run = await prisma.payrollRun.findFirst({ where: { id: runId, organizationId } });
   if (!run) {
@@ -101,8 +267,31 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
     const monthsRemaining = monthsRemainingInFy(run.month);
     const financialYear = financialYearFor(run.month, run.year);
 
+    // Load all adjustments for this run (manual + system arrears from prior reprocesses).
+    const allAdjustments = await prisma.payrollAdjustment.findMany({
+      where: { payrollRunId: runId, organizationId },
+    });
+    const adjustmentsByEmployee = new Map<string, typeof allAdjustments>();
+    for (const a of allAdjustments) {
+      const list = adjustmentsByEmployee.get(a.employeeId) ?? [];
+      list.push(a);
+      adjustmentsByEmployee.set(a.employeeId, list);
+    }
+
     return await prisma.$transaction(
       async (tx) => {
+        // Generate system arrears from salary revisions (idempotent — deletes old SYSTEM arrears first).
+        await generateSystemArrears(tx, { organizationId, runId, month: run.month, year: run.year, employees });
+
+        // Re-fetch adjustments inside the transaction (arrears may have been added).
+        const txAdjustments = await tx.payrollAdjustment.findMany({ where: { payrollRunId: runId, organizationId } });
+        const txAdjByEmployee = new Map<string, typeof txAdjustments>();
+        for (const a of txAdjustments) {
+          const list = txAdjByEmployee.get(a.employeeId) ?? [];
+          list.push(a);
+          txAdjByEmployee.set(a.employeeId, list);
+        }
+
         let totalGross = new Prisma.Decimal(0);
         let totalDeductions = new Prisma.Decimal(0);
         let totalNet = new Prisma.Decimal(0);
@@ -164,6 +353,17 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
               }
             : undefined;
 
+          const empAdj = txAdjByEmployee.get(employee.id) ?? [];
+          const adjustments: PayrollAdjustmentInput[] = empAdj.map((a) => ({
+            id: a.id,
+            type: a.type as PayrollAdjustmentInput["type"],
+            label: a.label,
+            amount: D(a.amount.toString()),
+            isTaxable: a.isTaxable,
+            isPfApplicable: a.isPfApplicable,
+            isEsiApplicable: a.isEsiApplicable,
+          }));
+
           const output = computePayroll({
             employee: { id: employee.id, gender: employee.gender, salaryComponents },
             period: { month: run.month, year: run.year, daysInMonth: lopResult.daysInMonth },
@@ -176,6 +376,7 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
               ptState: settings.ptState,
             },
             employeeOverrides,
+            adjustments,
             statutoryRates,
             ptSlabs,
             taxDeclaration: taxDeclaration && {
@@ -235,10 +436,21 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
           totalEmployerCost = totalEmployerCost.plus(output.employerCost.toString());
         }
 
-        return tx.payrollRun.update({
+        const updatedRun = await tx.payrollRun.update({
           where: { id: runId },
           data: { status: "REVIEW", processedAt: new Date(), totalGross, totalDeductions, totalNet, totalEmployerCost },
         });
+
+        await writeAuditLog(tx, {
+          organizationId,
+          actorEmployeeId,
+          action: "payroll_run.process",
+          entityType: "PayrollRun",
+          entityId: runId,
+          metadata: { month: run.month, year: run.year, employeeCount: employees.length },
+        });
+
+        return updatedRun;
       },
       { timeout: PROCESS_TRANSACTION_TIMEOUT_MS },
     );
@@ -290,6 +502,56 @@ export const getPreRunWarnings = async (
       warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "NO_BANK", message: "Payment mode is bank transfer but no bank account on file" });
     }
   }
+
+  // Check for missing opening balances when this isn't April and no earlier runs exist in FY.
+  const fy = financialYearFor(run.month, run.year);
+  const fyStart = run.month >= 4 ? run.year : run.year - 1;
+  const earlierRunInFy = await prisma.payrollRun.findFirst({
+    where: {
+      organizationId,
+      status: { in: ["APPROVED", "PAID"] },
+      id: { not: runId },
+      OR: [
+        { year: fyStart, month: { gte: 4 } },
+        { year: fyStart + 1, month: { lte: 3 } },
+      ],
+    },
+  });
+
+  if (!earlierRunInFy && run.month !== 4) {
+    const obRows = await prisma.payrollOpeningBalance.findMany({
+      where: { organizationId, financialYear: fy },
+      select: { employeeId: true },
+    });
+    const obSet = new Set(obRows.map((r) => r.employeeId));
+    for (const emp of employees) {
+      if (!obSet.has(emp.id)) {
+        warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "NO_OPENING_BALANCE", message: "No opening balance for mid-year go-live — TDS projection may be inaccurate" });
+      }
+    }
+  }
+
+  // Check for TDS overrides and arrears in this run.
+  const adjustments = await prisma.payrollAdjustment.findMany({
+    where: { payrollRunId: runId, organizationId },
+    select: { employeeId: true, type: true },
+  });
+  const overrideEmployees = new Set<string>();
+  const arrearEmployees = new Set<string>();
+  for (const a of adjustments) {
+    if (a.type === "TDS_OVERRIDE") overrideEmployees.add(a.employeeId);
+    if (a.type === "ARREAR") arrearEmployees.add(a.employeeId);
+  }
+  const empMap = new Map(employees.map((e) => [e.id, e]));
+  for (const eid of overrideEmployees) {
+    const emp = empMap.get(eid);
+    if (emp) warnings.push({ employeeId: eid, employeeName: emp.fullName, code: "TDS_OVERRIDE", message: "TDS overridden for this run" });
+  }
+  for (const eid of arrearEmployees) {
+    const emp = empMap.get(eid);
+    if (emp) warnings.push({ employeeId: eid, employeeName: emp.fullName, code: "ARREARS_INCLUDED", message: "Arrears included in this run" });
+  }
+
   return warnings;
 };
 
