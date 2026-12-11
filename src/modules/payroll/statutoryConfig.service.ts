@@ -58,6 +58,7 @@ export const getStatutoryRatesForPeriod = async (
       employeeRate: row.esiEmployeeRate,
       employerRate: row.esiEmployerRate,
       grossCeiling: row.esiGrossCeiling,
+      disabilityCeiling: row.esiDisabilityCeiling,
     },
     tds: {
       cessRate: row.cessRate,

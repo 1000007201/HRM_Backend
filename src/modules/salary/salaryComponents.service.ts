@@ -141,6 +141,7 @@ export interface CreateSalaryComponentParams {
   percentage?: number | null;
   baseComponentId?: string | null;
   sequence: number;
+  isPfApplicable?: boolean;
 }
 
 export const createSalaryComponent = async (prisma: PrismaClient, params: CreateSalaryComponentParams) => {
@@ -194,6 +195,7 @@ export const createSalaryComponent = async (prisma: PrismaClient, params: Create
       percentage,
       baseComponentId: resolvedBaseComponentId,
       sequence,
+      isPfApplicable: params.isPfApplicable ?? false,
     },
   });
 };
@@ -208,6 +210,7 @@ export interface UpdateSalaryComponentParams {
   baseComponentId?: string | null;
   sequence?: number;
   isActive?: boolean;
+  isPfApplicable?: boolean;
 }
 
 export const updateSalaryComponent = async (
@@ -282,6 +285,7 @@ export const updateSalaryComponent = async (
       baseComponentId: resolvedBaseComponentId,
       sequence: mergedSequence,
       isActive: input.isActive,
+      isPfApplicable: input.isPfApplicable,
     },
   });
 };

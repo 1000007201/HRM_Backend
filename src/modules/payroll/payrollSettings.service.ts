@@ -1,9 +1,12 @@
-import type { LopBasis, LopSource, PrismaClient } from "../../generated/prisma/client.js";
+import type { LopBasis, LopSource, PfBase, PrismaClient } from "../../generated/prisma/client.js";
 
 export interface UpdatePayrollSettingsParams {
   organizationId: string;
   pfEnabled?: boolean;
   pfCeiling?: boolean;
+  employeePfBase?: PfBase;
+  employerPfBase?: PfBase;
+  customCapAmount?: number | null;
   esiEnabled?: boolean;
   ptEnabled?: boolean;
   ptState?: string | null;

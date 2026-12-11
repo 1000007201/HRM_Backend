@@ -57,6 +57,7 @@ export interface StatutoryRates {
     employeeRate: Decimal;
     employerRate: Decimal;
     grossCeiling: Decimal;
+    disabilityCeiling: Decimal;
   };
   tds: {
     cessRate: Decimal;

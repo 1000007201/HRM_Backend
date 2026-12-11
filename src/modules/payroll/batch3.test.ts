@@ -30,6 +30,7 @@ const STATUTORY_RATES: StatutoryRates = {
     employeeRate: D("0.0075"),
     employerRate: D("0.0325"),
     grossCeiling: D(21000),
+    disabilityCeiling: D(25000),
   },
   tds: {
     cessRate: D("0.04"),
@@ -87,20 +88,21 @@ const makeInput = (overrides: Partial<PayrollInput> = {}): PayrollInput => ({
     id: "emp1",
     gender: "M",
     salaryComponents: [
-      { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(72000) },
-      { componentId: "hra", code: "HRA", name: "HRA", componentType: "EARNING", monthlyAmount: D(28800) },
-      { componentId: "special", code: "SPECIAL", name: "Special Allowance", componentType: "EARNING", monthlyAmount: D(19200) },
+      { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(72000), isPfApplicable: true },
+      { componentId: "hra", code: "HRA", name: "HRA", componentType: "EARNING", monthlyAmount: D(28800), isPfApplicable: false },
+      { componentId: "special", code: "SPECIAL", name: "Special Allowance", componentType: "EARNING", monthlyAmount: D(19200), isPfApplicable: false },
     ],
   },
   period: { month: 12, year: 2026, daysInMonth: 31 },
   paidDays: 31,
-  settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: true, ptState: "KARNATAKA" },
+  settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: true, ptState: "KARNATAKA" },
   statutoryRates: STATUTORY_RATES,
   ptSlabs: KARNATAKA_PT,
   taxDeclaration: null,
   ytdEarnings: ZERO,
   ytdTdsDeducted: ZERO,
   monthsRemainingInFy: 4,
+  esiCoveredInPeriod: null,
   ...overrides,
 });
 
@@ -154,12 +156,12 @@ describe("8b: Retro arrears — Basic 10k→12k, 2 months", () => {
     employee: {
       id: "emp1", gender: "M",
       salaryComponents: [
-        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(12000) },
+        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(12000), isPfApplicable: true },
       ],
     },
     period: { month: 9, year: 2026, daysInMonth: 30 },
     paidDays: 30,
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     adjustments: arrearAdj,
     monthsRemainingInFy: 7,
   }));
@@ -187,12 +189,12 @@ describe("8c: Mid-month revision — Basic = 11,200 (passed pre-computed)", () =
     employee: {
       id: "emp1", gender: "M",
       salaryComponents: [
-        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(11200) },
+        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(11200), isPfApplicable: true },
       ],
     },
     period: { month: 10, year: 2026, daysInMonth: 30 },
     paidDays: 30,
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     monthsRemainingInFy: 6,
   }));
 

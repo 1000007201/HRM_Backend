@@ -26,6 +26,7 @@ const createSalaryComponentSchema = z.object({
   percentage: z.number().positive().max(100).optional(),
   baseComponentId: z.string().min(1).nullable().optional(),
   sequence: z.number().int().positive(),
+  isPfApplicable: z.boolean().optional(),
 });
 
 // PUT is a partial update in practice (rename without resending calc
@@ -43,6 +44,7 @@ const updateSalaryComponentSchema = z.object({
   baseComponentId: z.string().min(1).nullable().optional(),
   sequence: z.number().int().positive().optional(),
   isActive: z.boolean().optional(),
+  isPfApplicable: z.boolean().optional(),
 });
 
 export const salaryComponentRoutes = async (app: FastifyInstance) => {

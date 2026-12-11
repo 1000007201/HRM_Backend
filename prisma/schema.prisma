@@ -107,6 +107,7 @@ model Organization {
   payrollAdjustments     PayrollAdjustment[]
   tdsChallan             TdsChallan[]
   form130Certificates    Form130Certificate[]
+  esiCoveragePeriods     EsiCoveragePeriod[]
 
   @@unique([slug])
   @@map("organization")
@@ -263,6 +264,7 @@ model Employee {
   payrollAdjustments              PayrollAdjustment[]
   createdAdjustments              PayrollAdjustment[]     @relation("AdjustmentCreatedBy")
   form130Certificates             Form130Certificate[]
+  esiCoveragePeriods              EsiCoveragePeriod[]
 
   @@unique([organizationId, email])
   @@unique([organizationId, employeeCode])
@@ -768,6 +770,7 @@ model SalaryComponent {
   baseComponentId String?
   sequence        Int
   isActive        Boolean       @default(true)
+  isPfApplicable  Boolean       @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -833,6 +836,17 @@ enum PayrollRunStatus {
   CANCELLED
 }
 
+enum PfBase {
+  STATUTORY_CEILING
+  ACTUAL_WAGES
+  CUSTOM_CAP
+}
+
+enum EsiMode {
+  AUTO
+  EXEMPT
+}
+
 enum LopBasis {
   CALENDAR_DAYS
   WORKING_DAYS
@@ -854,8 +868,12 @@ model PayrollSettings {
   id             String   @id @default(cuid())
   organizationId String   @unique
   pfEnabled      Boolean  @default(true)
-  // true = cap the PF wage base at ₹15,000 basic; false = full basic.
+  // Legacy field — migrated to employeePfBase/employerPfBase; kept for rollback safety.
   pfCeiling      Boolean  @default(true)
+  employeePfBase PfBase   @default(STATUTORY_CEILING)
+  employerPfBase PfBase   @default(STATUTORY_CEILING)
+  // Required when either PfBase is CUSTOM_CAP; must be ≥ statutory ceiling.
+  customCapAmount Decimal? @db.Decimal(12, 2)
   esiEnabled     Boolean  @default(true)
   ptEnabled      Boolean  @default(true)
   // Drives the PT slab lookup in modules/payroll/ptSlabs.ts, e.g. "MAHARASHTRA".
@@ -1141,6 +1159,8 @@ model StatutoryConfig {
   esiEmployeeRate     Decimal  @db.Decimal(6, 4)
   esiEmployerRate     Decimal  @db.Decimal(6, 4)
   esiGrossCeiling     Decimal  @db.Decimal(10, 2)
+  // Higher ceiling for persons with disability — verify with CA
+  esiDisabilityCeiling Decimal @default(25000) @db.Decimal(10, 2)
 
   // — TDS —
   cessRate            Decimal  @db.Decimal(6, 4)
@@ -1228,9 +1248,18 @@ model EmployeeStatutoryInfo {
 
   // Per-employee statutory flag overrides (null = use org default)
   pfApplicable           Boolean?
+  pfOptOutReason         String?
+  pfExcludedDeclared     Boolean  @default(false)
+  pfExcludedDeclaredDate DateTime? @db.Date
   pfOnActualWages        Boolean?
+  employeePfBaseOverride PfBase?
+  employerPfBaseOverride PfBase?
+  customCapOverride      Decimal? @db.Decimal(12, 2)
   epsEligible            Boolean?
   esiApplicable          Boolean?
+  esiMode                EsiMode  @default(AUTO)
+  esiExemptReason        String?
+  isPersonWithDisability Boolean  @default(false)
   ptApplicable           Boolean?
 
   // Voluntary PF
@@ -1244,6 +1273,27 @@ model EmployeeStatutoryInfo {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, panBlindIndex])
+  @@index([organizationId])
+}
+
+// Tracks whether ESI deductions apply for an employee during a contribution
+// period (Apr–Sep or Oct–Mar). Created when payroll first runs for the period;
+// once covered=true, ESI continues for the whole period even if gross rises.
+model EsiCoveragePeriod {
+  id             String  @id @default(cuid())
+  organizationId String
+  employeeId     String
+  // "2026-04" for Apr–Sep 2026, "2026-10" for Oct–Mar 2026-27
+  periodKey      String
+  covered        Boolean
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, periodKey])
   @@index([organizationId])
 }
 

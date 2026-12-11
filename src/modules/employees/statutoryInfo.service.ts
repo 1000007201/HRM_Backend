@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, PaymentMode, VpfType } from "../../generated/prisma/client.js";
+import type { Prisma, PrismaClient, PaymentMode, VpfType, PfBase, EsiMode } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
 import { encrypt, decrypt, blindIndex, last4 } from "../../core/crypto.js";
 import { writeAuditLog } from "./auditLog.service.js";
@@ -17,9 +17,18 @@ export interface MaskedStatutoryInfo {
   paymentMode: PaymentMode;
   fatherOrSpouseName: string | null;
   pfApplicable: boolean | null;
+  pfOptOutReason: string | null;
+  pfExcludedDeclared: boolean;
+  pfExcludedDeclaredDate: string | null;
   pfOnActualWages: boolean | null;
+  employeePfBaseOverride: PfBase | null;
+  employerPfBaseOverride: PfBase | null;
+  customCapOverride: string | null;
   epsEligible: boolean | null;
   esiApplicable: boolean | null;
+  esiMode: EsiMode;
+  esiExemptReason: string | null;
+  isPersonWithDisability: boolean;
   ptApplicable: boolean | null;
   vpfType: VpfType;
   vpfValue: string | null;
@@ -36,9 +45,18 @@ const toMasked = (row: NonNullable<Awaited<ReturnType<Db["employeeStatutoryInfo"
   paymentMode: row.paymentMode,
   fatherOrSpouseName: row.fatherOrSpouseName,
   pfApplicable: row.pfApplicable,
+  pfOptOutReason: row.pfOptOutReason,
+  pfExcludedDeclared: row.pfExcludedDeclared,
+  pfExcludedDeclaredDate: row.pfExcludedDeclaredDate?.toISOString().slice(0, 10) ?? null,
   pfOnActualWages: row.pfOnActualWages,
+  employeePfBaseOverride: row.employeePfBaseOverride,
+  employerPfBaseOverride: row.employerPfBaseOverride,
+  customCapOverride: row.customCapOverride?.toString() ?? null,
   epsEligible: row.epsEligible,
   esiApplicable: row.esiApplicable,
+  esiMode: row.esiMode,
+  esiExemptReason: row.esiExemptReason,
+  isPersonWithDisability: row.isPersonWithDisability,
   ptApplicable: row.ptApplicable,
   vpfType: row.vpfType,
   vpfValue: row.vpfValue?.toString() ?? null,
@@ -110,9 +128,18 @@ export interface UpsertStatutoryInfoParams {
   paymentMode?: PaymentMode;
   fatherOrSpouseName?: string | null;
   pfApplicable?: boolean | null;
+  pfOptOutReason?: string | null;
+  pfExcludedDeclared?: boolean;
+  pfExcludedDeclaredDate?: string | null;
   pfOnActualWages?: boolean | null;
+  employeePfBaseOverride?: PfBase | null;
+  employerPfBaseOverride?: PfBase | null;
+  customCapOverride?: number | null;
   epsEligible?: boolean | null;
   esiApplicable?: boolean | null;
+  esiMode?: EsiMode;
+  esiExemptReason?: string | null;
+  isPersonWithDisability?: boolean;
   ptApplicable?: boolean | null;
   vpfType?: VpfType;
   vpfValue?: number | null;
@@ -161,9 +188,18 @@ export const upsertStatutoryInfo = async (
   if (fields.paymentMode !== undefined) data.paymentMode = fields.paymentMode;
   if (fields.fatherOrSpouseName !== undefined) data.fatherOrSpouseName = fields.fatherOrSpouseName;
   if (fields.pfApplicable !== undefined) data.pfApplicable = fields.pfApplicable;
+  if (fields.pfOptOutReason !== undefined) data.pfOptOutReason = fields.pfOptOutReason;
+  if (fields.pfExcludedDeclared !== undefined) data.pfExcludedDeclared = fields.pfExcludedDeclared;
+  if (fields.pfExcludedDeclaredDate !== undefined) data.pfExcludedDeclaredDate = fields.pfExcludedDeclaredDate ? new Date(fields.pfExcludedDeclaredDate) : null;
   if (fields.pfOnActualWages !== undefined) data.pfOnActualWages = fields.pfOnActualWages;
+  if (fields.employeePfBaseOverride !== undefined) data.employeePfBaseOverride = fields.employeePfBaseOverride;
+  if (fields.employerPfBaseOverride !== undefined) data.employerPfBaseOverride = fields.employerPfBaseOverride;
+  if (fields.customCapOverride !== undefined) data.customCapOverride = fields.customCapOverride;
   if (fields.epsEligible !== undefined) data.epsEligible = fields.epsEligible;
   if (fields.esiApplicable !== undefined) data.esiApplicable = fields.esiApplicable;
+  if (fields.esiMode !== undefined) data.esiMode = fields.esiMode;
+  if (fields.esiExemptReason !== undefined) data.esiExemptReason = fields.esiExemptReason;
+  if (fields.isPersonWithDisability !== undefined) data.isPersonWithDisability = fields.isPersonWithDisability;
   if (fields.ptApplicable !== undefined) data.ptApplicable = fields.ptApplicable;
   if (fields.vpfType !== undefined) data.vpfType = fields.vpfType;
   if (fields.vpfValue !== undefined) data.vpfValue = fields.vpfValue;

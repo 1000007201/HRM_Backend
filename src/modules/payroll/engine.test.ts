@@ -32,6 +32,7 @@ const STATUTORY_RATES: StatutoryRates = {
     employeeRate: D("0.0075"),
     employerRate: D("0.0325"),
     grossCeiling: D(21000),
+    disabilityCeiling: D(25000),
   },
   tds: {
     cessRate: D("0.04"),
@@ -101,19 +102,20 @@ const makeInput = (overrides: Partial<PayrollInput> = {}): PayrollInput => ({
     id: "emp1",
     gender: "M",
     salaryComponents: [
-      { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(10800) },
-      { componentId: "hra", code: "HRA", name: "HRA", componentType: "EARNING", monthlyAmount: D(7200) },
+      { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(10800), isPfApplicable: true },
+      { componentId: "hra", code: "HRA", name: "HRA", componentType: "EARNING", monthlyAmount: D(7200), isPfApplicable: false },
     ],
   },
   period: { month: 6, year: 2026, daysInMonth: 30 },
   paidDays: 30,
-  settings: { pfEnabled: true, pfCeiling: true, esiEnabled: true, ptEnabled: true, ptState: "KARNATAKA" },
+  settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: true, ptEnabled: true, ptState: "KARNATAKA" },
   statutoryRates: STATUTORY_RATES,
   ptSlabs: KARNATAKA_PT,
   taxDeclaration: null,
   ytdEarnings: ZERO,
   ytdTdsDeducted: ZERO,
   monthsRemainingInFy: 10,
+  esiCoveredInPeriod: null,
   ...overrides,
 });
 
@@ -166,12 +168,12 @@ describe("9d: ₹80,000/month from April, new regime, TDS = 0 via rebate", () =>
       id: "emp_d",
       gender: "M",
       salaryComponents: [
-        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(80000) },
+        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(80000), isPfApplicable: true },
       ],
     },
     period: { month: 4, year: 2026, daysInMonth: 30 },
     paidDays: 30,
-    settings: { pfEnabled: false, pfCeiling: false, esiEnabled: false, ptEnabled: false, ptState: null },
+    settings: { pfEnabled: false, pfCeiling: false, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: null },
     ptSlabs: null,
     ytdEarnings: ZERO,
     ytdTdsDeducted: ZERO,
@@ -228,12 +230,12 @@ describe("9f: ₹1,20,000/month from April, new regime, annual tax 88,140, TDS 7
         id: "emp_f",
         gender: "M",
         salaryComponents: [
-          { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(120000) },
+          { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(120000), isPfApplicable: true },
         ],
       },
       period: { month: 4, year: 2026, daysInMonth: 30 },
       paidDays: 30,
-      settings: { pfEnabled: false, pfCeiling: false, esiEnabled: false, ptEnabled: false, ptState: null },
+      settings: { pfEnabled: false, pfCeiling: false, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: null },
       ptSlabs: null,
       ytdEarnings: ZERO,
       ytdTdsDeducted: ZERO,
@@ -326,8 +328,11 @@ describe("9j: full month, full paidDays → full salary (simulates LEAVE_ONLY wi
 // ── 9k: Per-employee PF disabled override ──
 
 const noOverrides: EmployeeStatutoryOverrides = {
-  pfApplicable: null, pfOnActualWages: null, epsEligible: null,
-  esiApplicable: null, ptApplicable: null,
+  pfApplicable: null, pfOnActualWages: null,
+  employeePfBaseOverride: null, employerPfBaseOverride: null, customCapOverride: null,
+  epsEligible: null,
+  esiApplicable: null, esiMode: "AUTO", isPersonWithDisability: false,
+  ptApplicable: null,
   vpfType: "NONE", vpfValue: null,
 };
 
@@ -349,10 +354,10 @@ describe("9l: pfOnActualWages removes ceiling, basic 25000", () => {
     employee: {
       id: "emp1", gender: "M",
       salaryComponents: [
-        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(25000) },
+        { componentId: "basic", code: "BASIC", name: "Basic Pay", componentType: "EARNING", monthlyAmount: D(25000), isPfApplicable: true },
       ],
     },
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     employeeOverrides: { ...noOverrides, pfOnActualWages: true },
   }));
 
@@ -364,7 +369,7 @@ describe("9l: pfOnActualWages removes ceiling, basic 25000", () => {
 
 describe("9m: epsEligible false — no EPS split", () => {
   const result = computePayroll(makeInput({
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     employeeOverrides: { ...noOverrides, epsEligible: false },
   }));
 
@@ -376,7 +381,7 @@ describe("9m: epsEligible false — no EPS split", () => {
 
 describe("9n: VPF at 5% of basic", () => {
   const result = computePayroll(makeInput({
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     employeeOverrides: { ...noOverrides, vpfType: "PERCENT", vpfValue: D(5) },
   }));
 
@@ -393,7 +398,7 @@ describe("9n: VPF at 5% of basic", () => {
 
 describe("9o: VPF fixed ₹1000", () => {
   const result = computePayroll(makeInput({
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     employeeOverrides: { ...noOverrides, vpfType: "AMOUNT", vpfValue: D(1000) },
   }));
 
@@ -404,7 +409,7 @@ describe("9o: VPF fixed ₹1000", () => {
 
 describe("9p: VPF NONE — no VPF component", () => {
   const result = computePayroll(makeInput({
-    settings: { pfEnabled: true, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: true, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     employeeOverrides: noOverrides,
   }));
 
@@ -415,7 +420,7 @@ describe("9p: VPF NONE — no VPF component", () => {
 
 describe("9q: VPF ignored when PF is off (even if vpfType set)", () => {
   const result = computePayroll(makeInput({
-    settings: { pfEnabled: false, pfCeiling: true, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
+    settings: { pfEnabled: false, pfCeiling: true, employeePfBase: "STATUTORY_CEILING" as const, employerPfBase: "STATUTORY_CEILING" as const, customCapAmount: null, esiEnabled: false, ptEnabled: false, ptState: "KARNATAKA" },
     employeeOverrides: { ...noOverrides, vpfType: "PERCENT", vpfValue: D(10) },
   }));
 

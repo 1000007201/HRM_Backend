@@ -7,12 +7,15 @@ import { D, Decimal, dMax, dMin, round2, roundEsi, roundPf, roundPt, roundTds, Z
 // Pure — no DB, no clock, no config reads. Called from payrollRuns.service.ts
 // once per employee inside the process transaction.
 
+export type PfBaseType = "STATUTORY_CEILING" | "ACTUAL_WAGES" | "CUSTOM_CAP";
+
 export interface PayrollSalaryComponentInput {
   componentId: string;
   code: string;
   name: string;
   componentType: ComponentType;
   monthlyAmount: Decimal;
+  isPfApplicable: boolean;
 }
 
 export interface PayrollTaxDeclarationInput {
@@ -28,6 +31,9 @@ export interface PayrollTaxDeclarationInput {
 export interface PayrollSettingsInput {
   pfEnabled: boolean;
   pfCeiling: boolean;
+  employeePfBase: PfBaseType;
+  employerPfBase: PfBaseType;
+  customCapAmount: Decimal | null;
   esiEnabled: boolean;
   ptEnabled: boolean;
   ptState: string | null;
@@ -36,8 +42,13 @@ export interface PayrollSettingsInput {
 export interface EmployeeStatutoryOverrides {
   pfApplicable: boolean | null;
   pfOnActualWages: boolean | null;
+  employeePfBaseOverride: PfBaseType | null;
+  employerPfBaseOverride: PfBaseType | null;
+  customCapOverride: Decimal | null;
   epsEligible: boolean | null;
   esiApplicable: boolean | null;
+  esiMode: "AUTO" | "EXEMPT";
+  isPersonWithDisability: boolean;
   ptApplicable: boolean | null;
   vpfType: "NONE" | "PERCENT" | "AMOUNT";
   vpfValue: Decimal | null;
@@ -70,6 +81,7 @@ export interface PayrollInput {
   ytdEarnings: Decimal;
   ytdTdsDeducted: Decimal;
   monthsRemainingInFy: number;
+  esiCoveredInPeriod: boolean | null;
 }
 
 export interface PayrollComponentOutput {
@@ -110,7 +122,7 @@ export const STATUTORY_COMPONENT_NAMES = {
 } as const;
 
 export const computePayroll = (input: PayrollInput): PayrollOutput => {
-  const { employee, period, paidDays, settings, employeeOverrides, adjustments, statutoryRates, ptSlabs, taxDeclaration, ytdEarnings, ytdTdsDeducted, monthsRemainingInFy: monthsRemaining } = input;
+  const { employee, period, paidDays, settings, employeeOverrides, adjustments, statutoryRates, ptSlabs, taxDeclaration, ytdEarnings, ytdTdsDeducted, monthsRemainingInFy: monthsRemaining, esiCoveredInPeriod } = input;
   const warnings: PayrollWarning[] = [];
   const ov = employeeOverrides;
   const adj = adjustments ?? [];
@@ -119,8 +131,17 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
   const pfActive = ov?.pfApplicable ?? settings.pfEnabled;
   const esiActive = ov?.esiApplicable ?? settings.esiEnabled;
   const ptActive = ov?.ptApplicable ?? settings.ptEnabled;
-  const pfOnActual = ov?.pfOnActualWages ?? false;
   const epsEligible = ov?.epsEligible ?? true;
+
+  // Resolve PF base: per-employee override → legacy pfOnActualWages → company setting.
+  const resolveBase = (empOverride: PfBaseType | null | undefined, companyBase: PfBaseType): PfBaseType => {
+    if (empOverride) return empOverride;
+    if (ov?.pfOnActualWages) return "ACTUAL_WAGES";
+    return companyBase;
+  };
+  const employeePfBase = resolveBase(ov?.employeePfBaseOverride, settings.employeePfBase);
+  const employerPfBase = resolveBase(ov?.employerPfBaseOverride, settings.employerPfBase);
+  const customCap = ov?.customCapOverride ?? settings.customCapAmount;
 
   const daysInMonth = D(period.daysInMonth);
   const prorationFactor = daysInMonth.gt(ZERO) ? D(paidDays).div(daysInMonth) : ZERO;
@@ -148,19 +169,33 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
   // Pass 2 — PF (employee) + EPF/EPS split (employer) + EDLI + admin charges.
   if (pfActive) {
     const { pf } = statutoryRates;
-    const basicComponent = earningComponents.find((c) => c.code.toUpperCase() === "BASIC");
-    const proratedBasic = basicComponent ? round2(basicComponent.monthlyAmount.times(prorationFactor)) : ZERO;
-    // confirm with CA: PF on arrears — computed on current month's wage base including PF-applicable adjustments
-    const pfBasicPlusAdj = proratedBasic.plus(adjPfExtra);
-    const useCeiling = settings.pfCeiling && !pfOnActual;
-    const pfWageBase = useCeiling ? dMin(pfBasicPlusAdj, pf.wageCeiling) : pfBasicPlusAdj;
 
-    const employeePf = roundPf(pfWageBase.times(pf.employeeRate));
+    // PF wages = sum of isPfApplicable earning components (prorated) + PF-applicable adjustments.
+    const pfApplicableComponents = earningComponents.filter((c) => c.isPfApplicable);
+    const proratedPfWages = round2(pfApplicableComponents.reduce(
+      (sum, c) => sum.plus(round2(c.monthlyAmount.times(prorationFactor))), ZERO,
+    ));
+    const pfWagesTotal = proratedPfWages.plus(adjPfExtra);
+
+    // base(): resolve the PF wage base per the chosen PfBase mode.
+    const applyBase = (mode: PfBaseType, wages: Decimal): Decimal => {
+      switch (mode) {
+        case "STATUTORY_CEILING": return dMin(wages, pf.wageCeiling);
+        case "ACTUAL_WAGES": return wages;
+        case "CUSTOM_CAP": return customCap ? dMin(wages, customCap) : wages;
+      }
+    };
+
+    const eeBase = applyBase(employeePfBase, pfWagesTotal);
+    const erBase = applyBase(employerPfBase, pfWagesTotal);
+
+    const employeePf = roundPf(eeBase.times(pf.employeeRate));
 
     if (epsEligible) {
-      const epsBase = dMin(pfWageBase, pf.epsCeiling);
+      // EPS always on min(PF wages, statutory EPS ceiling) regardless of PfBase.
+      const epsBase = dMin(pfWagesTotal, pf.epsCeiling);
       const employerEps = roundPf(epsBase.times(pf.epsRate));
-      const totalEmployerPf = roundPf(pfWageBase.times(pf.employerRate));
+      const totalEmployerPf = roundPf(erBase.times(pf.employerRate));
       const employerEpf = totalEmployerPf.minus(employerEps);
       components.push(
         { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF, componentType: "EMPLOYEE_DEDUCTION", amount: employeePf },
@@ -168,31 +203,30 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
         { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EPS, componentType: "EMPLOYER_CONTRIBUTION", amount: employerEps },
       );
     } else {
-      // No EPS — full employer PF goes to EPF.
-      const totalEmployerPf = roundPf(pfWageBase.times(pf.employerRate));
+      const totalEmployerPf = roundPf(erBase.times(pf.employerRate));
       components.push(
         { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF, componentType: "EMPLOYEE_DEDUCTION", amount: employeePf },
         { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EPF, componentType: "EMPLOYER_CONTRIBUTION", amount: totalEmployerPf },
       );
     }
 
-    // EDLI: on min(pfWageBase, edliCeiling).
+    // EDLI: on min(PF wages, EDLI ceiling) — always statutory, not company base.
     if (pf.edliRate.gt(ZERO)) {
-      const edliBase = dMin(pfWageBase, pf.edliCeiling);
+      const edliBase = dMin(pfWagesTotal, pf.edliCeiling);
       const edli = roundPf(edliBase.times(pf.edliRate));
       components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_EDLI, componentType: "EMPLOYER_CONTRIBUTION", amount: edli });
     }
 
-    // PF admin charges.
+    // PF admin charges — on employer PF base.
     if (pf.adminChargeRate.gt(ZERO)) {
-      const adminCharge = roundPf(pfWageBase.times(pf.adminChargeRate));
+      const adminCharge = roundPf(erBase.times(pf.adminChargeRate));
       components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_PF_ADMIN, componentType: "EMPLOYER_CONTRIBUTION", amount: adminCharge });
     }
 
-    // VPF — voluntary additional PF by the employee.
+    // VPF — voluntary additional PF by the employee, based on prorated PF wages.
     if (ov && ov.vpfType !== "NONE" && ov.vpfValue && ov.vpfValue.gt(ZERO)) {
       const vpfAmount = ov.vpfType === "PERCENT"
-        ? roundPf(proratedBasic.times(ov.vpfValue.div(100)))
+        ? roundPf(proratedPfWages.times(ov.vpfValue.div(100)))
         : roundPf(ov.vpfValue);
       if (vpfAmount.gt(ZERO)) {
         components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.VPF, componentType: "EMPLOYEE_DEDUCTION", amount: vpfAmount });
@@ -201,12 +235,19 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
   }
 
   // Pass 3 — ESI. grossEarnings already includes earning adjustments.
-  if (esiActive && grossEarnings.lte(statutoryRates.esi.grossCeiling)) {
+  const esiExempt = ov?.esiMode === "EXEMPT";
+  if (esiActive && !esiExempt) {
     const { esi } = statutoryRates;
-    components.push(
-      { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_ESI, componentType: "EMPLOYEE_DEDUCTION", amount: roundEsi(grossEarnings.times(esi.employeeRate)) },
-      { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_ESI, componentType: "EMPLOYER_CONTRIBUTION", amount: roundEsi(grossEarnings.times(esi.employerRate)) },
-    );
+    const esiCeiling = ov?.isPersonWithDisability ? esi.disabilityCeiling : esi.grossCeiling;
+    // ESI contribution period: once covered at the start of a period (Apr–Sep, Oct–Mar),
+    // keep deducting for the whole period even if gross rises — confirm with CA.
+    const esiApplies = esiCoveredInPeriod === true || grossEarnings.lte(esiCeiling);
+    if (esiApplies) {
+      components.push(
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYEE_ESI, componentType: "EMPLOYEE_DEDUCTION", amount: roundEsi(grossEarnings.times(esi.employeeRate)) },
+        { componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_ESI, componentType: "EMPLOYER_CONTRIBUTION", amount: roundEsi(grossEarnings.times(esi.employerRate)) },
+      );
+    }
   }
 
   // Pass 4 — Professional Tax.

@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import { AppError } from "../../core/errors.js";
-import { computePayroll, type PayrollSalaryComponentInput, type EmployeeStatutoryOverrides, type PayrollAdjustmentInput } from "./engine.js";
+import { computePayroll, type PayrollSalaryComponentInput, type PayrollSettingsInput, type EmployeeStatutoryOverrides, type PayrollAdjustmentInput } from "./engine.js";
 import { computeLopAndPaidDays } from "./lopDays.js";
 import { getYtdFigures } from "./ytd.js";
 import { financialYearFor, monthsRemainingInFy } from "./taxSlabs.js";
@@ -307,8 +307,10 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
           }
 
           const earningComponents = structure.components.filter((c) => c.component.componentType === "EARNING");
-          if (settings.pfEnabled && !earningComponents.some((c) => c.component.code.toUpperCase() === "BASIC")) {
-            throw new AppError(400, "VALIDATION", `${employee.fullName}'s salary structure has no component coded "BASIC", required for PF`);
+          const empSi = statutoryInfoMap.get(employee.id);
+          const pfApplicableForEmployee = (empSi?.pfApplicable ?? settings.pfEnabled);
+          if (pfApplicableForEmployee && settings.pfEnabled && !earningComponents.some((c) => c.component.isPfApplicable)) {
+            throw new AppError(400, "VALIDATION", `${employee.fullName}'s salary structure has no PF-applicable component`);
           }
 
           const lopResult = await computeLopAndPaidDays(tx, {
@@ -338,6 +340,7 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
             name: c.component.name,
             componentType: c.component.componentType,
             monthlyAmount: D(c.monthlyAmount.toString()),
+            isPfApplicable: c.component.isPfApplicable,
           }));
 
           const si = statutoryInfoMap.get(employee.id);
@@ -345,13 +348,27 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
             ? {
                 pfApplicable: si.pfApplicable,
                 pfOnActualWages: si.pfOnActualWages,
+                employeePfBaseOverride: si.employeePfBaseOverride as EmployeeStatutoryOverrides["employeePfBaseOverride"],
+                employerPfBaseOverride: si.employerPfBaseOverride as EmployeeStatutoryOverrides["employerPfBaseOverride"],
+                customCapOverride: si.customCapOverride ? D(si.customCapOverride.toString()) : null,
                 epsEligible: si.epsEligible,
                 esiApplicable: si.esiApplicable,
+                esiMode: si.esiMode as "AUTO" | "EXEMPT",
+                isPersonWithDisability: si.isPersonWithDisability,
                 ptApplicable: si.ptApplicable,
                 vpfType: si.vpfType as "NONE" | "PERCENT" | "AMOUNT",
                 vpfValue: si.vpfValue ? D(si.vpfValue.toString()) : null,
               }
             : undefined;
+
+          // ESI contribution period tracking — confirm with CA
+          const esiPeriodKey = run.month >= 4 && run.month <= 9
+            ? `${run.year}-04` : run.month >= 10
+            ? `${run.year}-10` : `${run.year - 1}-10`;
+          const esiCoverage = await tx.esiCoveragePeriod.findUnique({
+            where: { employeeId_periodKey: { employeeId: employee.id, periodKey: esiPeriodKey } },
+          });
+          const esiCoveredInPeriod = esiCoverage?.covered ?? null;
 
           const empAdj = txAdjByEmployee.get(employee.id) ?? [];
           const adjustments: PayrollAdjustmentInput[] = empAdj.map((a) => ({
@@ -371,6 +388,9 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
             settings: {
               pfEnabled: settings.pfEnabled,
               pfCeiling: settings.pfCeiling,
+              employeePfBase: settings.employeePfBase as PayrollSettingsInput["employeePfBase"],
+              employerPfBase: settings.employerPfBase as PayrollSettingsInput["employerPfBase"],
+              customCapAmount: settings.customCapAmount ? D(settings.customCapAmount.toString()) : null,
               esiEnabled: settings.esiEnabled,
               ptEnabled: settings.ptEnabled,
               ptState: settings.ptState,
@@ -391,6 +411,7 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
             ytdEarnings: D(ytdEarnings.toString()),
             ytdTdsDeducted: D(ytdTdsDeducted.toString()),
             monthsRemainingInFy: monthsRemaining,
+            esiCoveredInPeriod,
           });
 
           const payslip = await tx.payslip.upsert({
@@ -429,6 +450,16 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
               amount: component.amount.toString(),
             })),
           });
+
+          // Update ESI coverage period tracking: if ESI was deducted this month, mark as covered.
+          const esiDeducted = output.components.some((c) => c.name === "Employee ESI");
+          if (settings.esiEnabled) {
+            await tx.esiCoveragePeriod.upsert({
+              where: { employeeId_periodKey: { employeeId: employee.id, periodKey: esiPeriodKey } },
+              create: { organizationId, employeeId: employee.id, periodKey: esiPeriodKey, covered: esiDeducted },
+              update: esiDeducted ? { covered: true } : {},
+            });
+          }
 
           totalGross = totalGross.plus(output.grossEarnings.toString());
           totalDeductions = totalDeductions.plus(output.totalDeductions.toString());
@@ -500,6 +531,14 @@ export const getPreRunWarnings = async (
     }
     if (si?.paymentMode === "BANK_TRANSFER" && !si.bankAccountEncrypted) {
       warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "NO_BANK", message: "Payment mode is bank transfer but no bank account on file" });
+    }
+    // PF off but wages likely ≤ statutory ceiling — confirm with CA
+    if (pfActive === false && settings.pfEnabled) {
+      warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "PF_OPT_OUT", message: "PF disabled for this employee while org-level PF is enabled" });
+    }
+    // ESI EXEMPT under ceiling
+    if (si?.esiMode === "EXEMPT" && settings.esiEnabled) {
+      warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "ESI_EXEMPT", message: "ESI set to EXEMPT — verify exemption reason" });
     }
   }
 

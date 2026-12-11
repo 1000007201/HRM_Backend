@@ -17,6 +17,8 @@ import {
 const ADMIN_ROLES = [EmployeeRole.ADMIN];
 const idParamSchema = z.object({ id: z.string().min(1) });
 
+const PF_BASE_VALUES = ["STATUTORY_CEILING", "ACTUAL_WAGES", "CUSTOM_CAP"] as const;
+
 const upsertSchema = z.object({
   pan: panSchema.nullable().optional(),
   uan: uanSchema.nullable().optional(),
@@ -28,12 +30,28 @@ const upsertSchema = z.object({
   paymentMode: paymentModeSchema.optional(),
   fatherOrSpouseName: z.string().trim().min(1).max(200).nullable().optional(),
   pfApplicable: z.boolean().nullable().optional(),
+  pfOptOutReason: z.string().trim().min(1).max(500).nullable().optional(),
+  pfExcludedDeclared: z.boolean().optional(),
+  pfExcludedDeclaredDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   pfOnActualWages: z.boolean().nullable().optional(),
+  employeePfBaseOverride: z.enum(PF_BASE_VALUES).nullable().optional(),
+  employerPfBaseOverride: z.enum(PF_BASE_VALUES).nullable().optional(),
+  customCapOverride: z.number().positive().nullable().optional(),
   epsEligible: z.boolean().nullable().optional(),
   esiApplicable: z.boolean().nullable().optional(),
+  esiMode: z.enum(["AUTO", "EXEMPT"]).optional(),
+  esiExemptReason: z.string().trim().min(1).max(500).nullable().optional(),
+  isPersonWithDisability: z.boolean().optional(),
   ptApplicable: z.boolean().nullable().optional(),
   vpfType: vpfTypeSchema.optional(),
   vpfValue: z.number().nonnegative().nullable().optional(),
+}).superRefine((data, ctx) => {
+  if (data.pfApplicable === false && !data.pfOptOutReason) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "pfOptOutReason required when turning PF off", path: ["pfOptOutReason"] });
+  }
+  if (data.esiMode === "EXEMPT" && !data.esiExemptReason) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "esiExemptReason required when setting ESI to EXEMPT", path: ["esiExemptReason"] });
+  }
 });
 
 const revealSchema = z.object({
