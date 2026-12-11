@@ -34,6 +34,9 @@ import { statutoryBulkImportRoutes } from "./modules/employees/statutoryBulkImpo
 import { openingBalanceRoutes } from "./modules/payroll/openingBalance.routes.js";
 import { adjustmentRoutes } from "./modules/payroll/adjustment.routes.js";
 import { auditLogRoutes } from "./modules/payroll/auditLog.routes.js";
+import { exportsRoutes } from "./modules/payroll/exports/exports.routes.js";
+import { tdsChallanRoutes } from "./modules/payroll/tdsChallan.routes.js";
+import { complianceRoutes } from "./modules/payroll/form130.routes.js";
 
 export const buildApp = (): FastifyInstance => {
   const app = Fastify({
@@ -93,6 +96,9 @@ export const buildApp = (): FastifyInstance => {
       api.register(openingBalanceRoutes);
       api.register(adjustmentRoutes);
       api.register(auditLogRoutes);
+      api.register(exportsRoutes);
+      api.register(tdsChallanRoutes);
+      api.register(complianceRoutes);
     },
     { prefix: "/api" },
   );

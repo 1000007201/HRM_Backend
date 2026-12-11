@@ -39,6 +39,7 @@
     "better-auth": "^1.6.25",
     "decimal.js": "^10.6.0",
     "dotenv": "^17.4.2",
+    "exceljs": "^4.4.0",
     "fastify": "^5.10.0",
     "fastify-plugin": "^6.0.0",
     "pdfmake": "^0.3.11",
@@ -49,6 +50,7 @@
   },
   "devDependencies": {
     "@types/archiver": "^8.0.0",
+    "@types/exceljs": "^0.5.3",
     "@types/node": "^26.1.2",
     "@types/pdfmake": "^0.3.3",
     "pino-pretty": "^13.1.3",

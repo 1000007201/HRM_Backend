@@ -105,6 +105,8 @@ model Organization {
   bankChangeRequests     BankChangeRequest[]
   openingBalances        PayrollOpeningBalance[]
   payrollAdjustments     PayrollAdjustment[]
+  tdsChallan             TdsChallan[]
+  form130Certificates    Form130Certificate[]
 
   @@unique([slug])
   @@map("organization")
@@ -260,6 +262,7 @@ model Employee {
   openingBalances                 PayrollOpeningBalance[]
   payrollAdjustments              PayrollAdjustment[]
   createdAdjustments              PayrollAdjustment[]     @relation("AdjustmentCreatedBy")
+  form130Certificates             Form130Certificate[]
 
   @@unique([organizationId, email])
   @@unique([organizationId, employeeCode])
@@ -929,11 +932,10 @@ model Payslip {
   employerCost    Decimal  @db.Decimal(12, 2)
   createdAt       DateTime @default(now())
 
-  // Relative path under storage/ (see payslip-storage.ts) to the generated
-  // PDF — null until the payslip-generate-and-email job (or the on-the-fly
-  // fallback in the download route) has run at least once.
   pdfPath         String?
   pdfGeneratedAt  DateTime?
+
+  paymentStatus   PayslipPaymentStatus @default(PENDING)
 
   payrollRun PayrollRun         @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
   employee   Employee           @relation(fields: [employeeId], references: [id])
@@ -1056,6 +1058,64 @@ model PayrollAdjustment {
 
   @@index([payrollRunId, employeeId])
   @@index([organizationId])
+}
+
+enum PayslipPaymentStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+// TDS challan records — recorded by ADMIN after depositing TDS with the
+// government. Linked to one or more payroll runs for challan-to-deductee mapping.
+model TdsChallan {
+  id               String   @id @default(cuid())
+  organizationId   String
+  financialYear    String
+  month            Int
+  bsrCode          String
+  challanSerialNo  String
+  depositDate      DateTime @db.Date
+  taxAmount        Decimal  @db.Decimal(14, 2)
+  surchargeAmount  Decimal  @db.Decimal(14, 2) @default(0)
+  cessAmount       Decimal  @db.Decimal(14, 2) @default(0)
+  interestAmount   Decimal  @db.Decimal(14, 2) @default(0)
+  feeAmount        Decimal  @db.Decimal(14, 2) @default(0)
+  totalAmount      Decimal  @db.Decimal(14, 2)
+  linkedRunIds     String[]
+  notes            String?
+  createdById      String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, bsrCode, challanSerialNo])
+  @@index([organizationId, financialYear])
+}
+
+// Tracks Form 130 (Form 16) certificate generation and publication per
+// employee per financial year.
+model Form130Certificate {
+  id               String   @id @default(cuid())
+  organizationId   String
+  employeeId       String
+  financialYear    String
+  partBPdfPath     String?
+  partBGeneratedAt DateTime?
+  partAPdfPath     String?
+  partAUploadedAt  DateTime?
+  isPublished      Boolean  @default(false)
+  publishedAt      DateTime?
+  publishedById    String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  employee     Employee     @relation(fields: [employeeId], references: [id])
+
+  @@unique([organizationId, employeeId, financialYear])
+  @@index([organizationId, financialYear])
 }
 
 // Global (not org-specific) statutory rates, effective-dated. Payroll
