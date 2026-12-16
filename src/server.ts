@@ -8,6 +8,7 @@ import { registerErrorHandler } from "./core/plugins/errorHandler.js";
 import { healthRoutes } from "./modules/health/health.routes.js";
 import { registerCompanyRoutes } from "./modules/identity/registerCompany.routes.js";
 import { invitationRoutes } from "./modules/identity/invitations.routes.js";
+import { meRoutes } from "./modules/identity/me.routes.js";
 import { employeeRoutes } from "./modules/employees/employees.routes.js";
 import { employeeDocumentRoutes, MAX_DOCUMENT_SIZE_BYTES } from "./modules/employees/employeeDocuments.routes.js";
 import { departmentRoutes } from "./modules/departments/departments.routes.js";
@@ -37,18 +38,83 @@ import { auditLogRoutes } from "./modules/payroll/auditLog.routes.js";
 import { exportsRoutes } from "./modules/payroll/exports/exports.routes.js";
 import { tdsChallanRoutes } from "./modules/payroll/tdsChallan.routes.js";
 import { complianceRoutes } from "./modules/payroll/form130.routes.js";
+import { platformStatutoryRoutes, companyStatutoryRulesRoutes } from "./modules/payroll/statutoryRules.routes.js";
+
+const SKIP_LOG_PATHS = new Set(["/api/health", "/api/health/"]);
+const SKIP_LOG_PREFIXES = ["/api/attendance/status"];
+const LOG_REQUESTS_MODE = env.LOG_REQUESTS ?? (isProduction ? "true" : "compact");
+const SLOW_THRESHOLD_MS = 1000;
+
+function urlPath(url: string): string {
+  const idx = url.indexOf("?");
+  return idx === -1 ? url : url.slice(0, idx);
+}
+
+function shouldSkipLog(url: string, method: string, statusCode: number): boolean {
+  if (statusCode >= 400) return false;
+  if (method === "OPTIONS") return true;
+  const path = urlPath(url);
+  if (SKIP_LOG_PATHS.has(path)) return true;
+  for (const prefix of SKIP_LOG_PREFIXES) {
+    if (path.startsWith(prefix)) return true;
+  }
+  if (/\.(js|css|map|ico|png|jpg|svg|woff2?)$/.test(path)) return true;
+  return false;
+}
 
 export const buildApp = (): FastifyInstance => {
   const app = Fastify({
-    logger: isProduction
-      ? true
-      : {
-          transport: {
-            target: "pino-pretty",
-            options: { colorize: true, translateTime: "HH:MM:ss", ignore: "pid,hostname" },
-          },
-        },
+    disableRequestLogging: true,
+    logger: {
+      level: env.LOG_LEVEL,
+      redact: ["req.headers.authorization", "req.headers.cookie", "res.headers['set-cookie']"],
+      ...(isProduction
+        ? {}
+        : {
+            transport: {
+              target: "pino-pretty",
+              options: { colorize: true, translateTime: "HH:MM:ss", ignore: "pid,hostname", singleLine: true },
+            },
+          }),
+    },
   });
+
+  if (LOG_REQUESTS_MODE !== "false") {
+    app.addHook("onResponse", (request, reply, done) => {
+      const url = request.url;
+      const method = request.method;
+      const statusCode = reply.statusCode;
+
+      if (shouldSkipLog(url, method, statusCode)) return done();
+
+      const responseTimeMs = Math.round(reply.elapsedTime);
+      const path = urlPath(url);
+      const orgId = (request as any).auth?.organizationId as string | undefined;
+
+      const level = statusCode >= 500 ? "error" : statusCode >= 400 ? "warn" : "info";
+
+      if (isProduction) {
+        const payload: Record<string, unknown> = {
+          msg: "request completed",
+          method,
+          url: path,
+          statusCode,
+          responseTimeMs,
+          reqId: request.id,
+        };
+        if (orgId) payload.organizationId = orgId;
+        request.log[level](payload);
+      } else {
+        request.log[level](`${method} ${path} ${statusCode} ${responseTimeMs}ms`);
+      }
+
+      if (responseTimeMs > SLOW_THRESHOLD_MS && statusCode < 500) {
+        request.log.warn({ reqId: request.id, method, url: path, responseTimeMs }, "slow request");
+      }
+
+      done();
+    });
+  }
 
   app.register(cors, {
     origin: env.FRONTEND_ORIGIN,
@@ -70,6 +136,7 @@ export const buildApp = (): FastifyInstance => {
       api.register(healthRoutes);
       api.register(registerCompanyRoutes);
       api.register(invitationRoutes);
+      api.register(meRoutes);
       api.register(employeeRoutes);
       api.register(employeeDocumentRoutes);
       api.register(departmentRoutes);
@@ -99,9 +166,11 @@ export const buildApp = (): FastifyInstance => {
       api.register(exportsRoutes);
       api.register(tdsChallanRoutes);
       api.register(complianceRoutes);
+      api.register(platformStatutoryRoutes);
+      api.register(companyStatutoryRulesRoutes);
     },
     { prefix: "/api" },
   );
-
+  console.log('PLATFORM_ADMIN_EMAILS =', JSON.stringify(env.PLATFORM_ADMIN_EMAILS));
   return app;
 };

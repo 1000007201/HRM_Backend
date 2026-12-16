@@ -3,6 +3,7 @@ import fp from "fastify-plugin";
 import { prisma } from "../prisma.js";
 import { AppError } from "../errors.js";
 import { EmployeeRole } from "../../generated/prisma/client.js";
+import { env } from "../../env.js";
 
 export interface RequestAuthContext {
   userId: string;
@@ -11,13 +12,20 @@ export interface RequestAuthContext {
   role: EmployeeRole;
 }
 
+export interface PlatformAdminContext {
+  userId: string;
+  email: string;
+}
+
 declare module "fastify" {
   interface FastifyRequest {
     auth: RequestAuthContext;
+    platformAdmin: PlatformAdminContext;
   }
   interface FastifyInstance {
     requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<void>;
     requireRole(roles: EmployeeRole[]): (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    requirePlatformAdmin(request: FastifyRequest, reply: FastifyReply): Promise<void>;
   }
 }
 
@@ -60,6 +68,18 @@ const authGuardPlugin = async (app: FastifyInstance) => {
     if (!roles.includes(request.auth.role)) {
       throw new AppError(403, "FORBIDDEN", "Forbidden");
     }
+  });
+
+  app.decorate("requirePlatformAdmin", async (request: FastifyRequest) => {
+    const session = await request.getSession();
+    if (!session) {
+      throw new AppError(401, "UNAUTHORIZED", "Unauthorized");
+    }
+    const email = session.user.email.toLowerCase();
+    if (!env.PLATFORM_ADMIN_EMAILS.includes(email)) {
+      throw new AppError(403, "FORBIDDEN", "Platform admin access required");
+    }
+    request.platformAdmin = { userId: session.user.id, email };
   });
 };
 

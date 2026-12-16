@@ -5,7 +5,7 @@ import { computeLopAndPaidDays } from "./lopDays.js";
 import { getYtdFigures } from "./ytd.js";
 import { financialYearFor, monthsRemainingInFy } from "./taxSlabs.js";
 import { getOrCreatePayrollSettings } from "./payrollSettings.service.js";
-import { getStatutoryRatesForPeriod, getPtSlabsForPeriod } from "./statutoryConfig.service.js";
+import { getStatutoryRatesForPeriod, getPtSlabsForPeriod, buildStatutorySnapshot, buildSettingsSnapshot } from "./statutoryConfig.service.js";
 import { D, ZERO } from "./rounding.js";
 
 import { writeAuditLog } from "../employees/auditLog.service.js";
@@ -254,10 +254,12 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
   try {
     const settings = await getOrCreatePayrollSettings(prisma, { organizationId });
     const periodDate = new Date(Date.UTC(run.year, run.month - 1, 1));
-    const [statutoryRates, ptSlabs] = await Promise.all([
+    const [statutoryRates, ptSlabs, statutorySnapshot] = await Promise.all([
       getStatutoryRatesForPeriod(prisma, periodDate),
       settings.ptEnabled && settings.ptState ? getPtSlabsForPeriod(prisma, settings.ptState, periodDate) : Promise.resolve(null),
+      buildStatutorySnapshot(prisma, periodDate, settings.ptState ?? null),
     ]);
+    const settingsSnapshot = buildSettingsSnapshot(settings as unknown as Record<string, unknown>);
     const employees = await prisma.employee.findMany({ where: { organizationId, isActive: true } });
     const employeeIds = employees.map((e) => e.id);
     const statutoryInfoRows = await prisma.employeeStatutoryInfo.findMany({
@@ -426,6 +428,15 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
               totalDeductions: output.totalDeductions.toString(),
               netPay: output.netPay.toString(),
               employerCost: output.employerCost.toString(),
+              ...(output.pfWageData ? {
+                epfWages: output.pfWageData.epfWages.toString(),
+                epsWages: output.pfWageData.epsWages.toString(),
+                edliWages: output.pfWageData.edliWages.toString(),
+                ncpDays: output.pfWageData.ncpDays,
+                pfRateEmployee: output.pfWageData.pfRateEmployee.toString(),
+                pfRateEmployer: output.pfWageData.pfRateEmployer.toString(),
+                epsRate: output.pfWageData.epsRate.toString(),
+              } : {}),
             },
             update: {
               daysInMonth: lopResult.daysInMonth,
@@ -437,6 +448,18 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
               employerCost: output.employerCost.toString(),
               pdfPath: null,
               pdfGeneratedAt: null,
+              ...(output.pfWageData ? {
+                epfWages: output.pfWageData.epfWages.toString(),
+                epsWages: output.pfWageData.epsWages.toString(),
+                edliWages: output.pfWageData.edliWages.toString(),
+                ncpDays: output.pfWageData.ncpDays,
+                pfRateEmployee: output.pfWageData.pfRateEmployee.toString(),
+                pfRateEmployer: output.pfWageData.pfRateEmployer.toString(),
+                epsRate: output.pfWageData.epsRate.toString(),
+              } : {
+                epfWages: null, epsWages: null, edliWages: null,
+                ncpDays: null, pfRateEmployee: null, pfRateEmployer: null, epsRate: null,
+              }),
             },
           });
 
@@ -469,7 +492,13 @@ export const processPayrollRun = async (prisma: PrismaClient, params: { organiza
 
         const updatedRun = await tx.payrollRun.update({
           where: { id: runId },
-          data: { status: "REVIEW", processedAt: new Date(), totalGross, totalDeductions, totalNet, totalEmployerCost },
+          data: {
+            status: "REVIEW",
+            processedAt: new Date(),
+            totalGross, totalDeductions, totalNet, totalEmployerCost,
+            statutorySnapshot: statutorySnapshot as unknown as Prisma.InputJsonValue,
+            settingsSnapshot: settingsSnapshot as unknown as Prisma.InputJsonValue,
+          },
         });
 
         await writeAuditLog(tx, {
@@ -539,6 +568,97 @@ export const getPreRunWarnings = async (
     // ESI EXEMPT under ceiling
     if (si?.esiMode === "EXEMPT" && settings.esiEnabled) {
       warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "ESI_EXEMPT", message: "ESI set to EXEMPT — verify exemption reason" });
+    }
+  }
+
+  // ── Wage validation warnings (Batch 6) ──
+  const periodDate = new Date(Date.UTC(run.year, run.month - 1, 1));
+  const labourCodeRule = await (await import("./statutoryConfig.service.js")).getRule(
+    prisma, "LABOUR_CODE_MIN_WAGE_SHARE", periodDate,
+  );
+  const labourCodeShare = labourCodeRule ? D(String(labourCodeRule.value)) : D("0.50");
+
+  // Load salary structures to check basic/DA amounts.
+  const structures = await prisma.salaryStructure.findMany({
+    where: { employeeId: { in: employeeIds }, effectiveTo: null },
+    include: { components: { include: { component: true } } },
+  });
+  const structureMap = new Map(structures.map((s) => [s.employeeId, s]));
+
+  // Load minimum wages for employees' states + skill categories.
+  const stateSkillPairs = employees
+    .filter((e) => e.workState && e.skillCategory)
+    .map((e) => ({ stateCode: e.workState!, skillCategory: e.skillCategory! }));
+  const minimumWages = stateSkillPairs.length > 0
+    ? await prisma.minimumWage.findMany({
+        where: {
+          OR: stateSkillPairs.map((p) => ({
+            stateCode: p.stateCode,
+            skillCategory: p.skillCategory,
+            effectiveFrom: { lte: periodDate },
+          })),
+        },
+        orderBy: { effectiveFrom: "desc" },
+      })
+    : [];
+  const minWageMap = new Map<string, typeof minimumWages[0]>();
+  for (const mw of minimumWages) {
+    const mapKey = `${mw.stateCode}:${mw.skillCategory}:${mw.zone ?? ""}`;
+    if (!minWageMap.has(mapKey)) minWageMap.set(mapKey, mw);
+  }
+
+  for (const emp of employees) {
+    const structure = structureMap.get(emp.id);
+    if (!structure) continue;
+
+    const basicComp = structure.components.find((c) => c.component.code === "BASIC");
+    const daComp = structure.components.find((c) => c.component.code === "DA");
+    const basicMonthly = basicComp ? D(basicComp.monthlyAmount.toString()) : ZERO;
+    const daMonthly = daComp ? D(daComp.monthlyAmount.toString()) : ZERO;
+    const basicPlusDa = basicMonthly.plus(daMonthly);
+    const totalEarnings = structure.components
+      .filter((c) => c.component.componentType === "EARNING")
+      .reduce((sum, c) => sum.plus(c.monthlyAmount.toString()), ZERO);
+
+    // Missing skill category
+    if (!emp.skillCategory && emp.workState) {
+      warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "NO_SKILL_CATEGORY", message: "Missing skill category — minimum wage check skipped" });
+    }
+
+    // Basic+DA below state minimum wage (prorated for LOP later, warning on full amount)
+    if (emp.workState && emp.skillCategory) {
+      const mapKey = `${emp.workState}:${emp.skillCategory}:`;
+      const mw = minWageMap.get(mapKey);
+      if (mw && basicPlusDa.lt(mw.monthlyAmount.toString())) {
+        warnings.push({
+          employeeId: emp.id, employeeName: emp.fullName, code: "BELOW_MIN_WAGE",
+          message: `Basic+DA (₹${basicPlusDa.toFixed(0)}) below state minimum wage (₹${D(mw.monthlyAmount.toString()).toFixed(0)}) for ${emp.skillCategory}`,
+        });
+      }
+      if (!mw) {
+        warnings.push({ employeeId: emp.id, employeeName: emp.fullName, code: "NO_MIN_WAGE_DATA", message: `No minimum wage data for ${emp.workState}/${emp.skillCategory}` });
+      }
+    }
+
+    // Labour Code 50% rule: Basic+DA should be ≥ 50% of total remuneration
+    if (totalEarnings.gt(0) && basicPlusDa.div(totalEarnings).lt(labourCodeShare)) {
+      const pct = basicPlusDa.div(totalEarnings).mul(100).toFixed(1);
+      warnings.push({
+        employeeId: emp.id, employeeName: emp.fullName, code: "BELOW_LABOUR_CODE_SHARE",
+        message: `Basic+DA is ${pct}% of total — below ${labourCodeShare.mul(100).toFixed(0)}% Labour Code threshold`,
+      });
+    }
+
+    // Company minimumBasicPercentOfCtc policy
+    if (settings.minimumBasicPercentOfCtc && totalEarnings.gt(0)) {
+      const minPct = D(settings.minimumBasicPercentOfCtc.toString());
+      const actualPct = basicMonthly.div(totalEarnings).mul(100);
+      if (actualPct.lt(minPct)) {
+        warnings.push({
+          employeeId: emp.id, employeeName: emp.fullName, code: "BELOW_BASIC_PCT",
+          message: `Basic is ${actualPct.toFixed(1)}% of CTC — below company minimum ${minPct.toFixed(0)}%`,
+        });
+      }
     }
   }
 
@@ -652,4 +772,244 @@ export const cancelPayrollRun = async (prisma: PrismaClient, params: { organizat
     await tx.payslip.deleteMany({ where: { payrollRunId: runId } });
     return tx.payrollRun.findUniqueOrThrow({ where: { id: runId } });
   });
+};
+
+// ── Employee payroll preview (dry-run, no DB writes) ──
+
+export const getEmployeePayrollPreview = async (
+  prisma: PrismaClient,
+  params: { organizationId: string; employeeId: string; month: number; year: number },
+) => {
+  const { organizationId, employeeId, month, year } = params;
+
+  const employee = await prisma.employee.findFirst({ where: { id: employeeId, organizationId } });
+  if (!employee) throw new AppError(404, "NOT_FOUND", "Employee not found");
+
+  const settings = await getOrCreatePayrollSettings(prisma, { organizationId });
+  const periodDate = new Date(Date.UTC(year, month - 1, 1));
+  const [statutoryRates, ptSlabs] = await Promise.all([
+    getStatutoryRatesForPeriod(prisma, periodDate),
+    settings.ptEnabled && settings.ptState ? getPtSlabsForPeriod(prisma, settings.ptState, periodDate) : Promise.resolve(null),
+  ]);
+
+  const structure = await prisma.salaryStructure.findFirst({
+    where: { employeeId, effectiveTo: null },
+    include: { components: { include: { component: true } } },
+  });
+  if (!structure) throw new AppError(400, "VALIDATION", "No active salary structure");
+
+  const earningComponents = structure.components.filter((c) => c.component.componentType === "EARNING");
+  const salaryComponents: PayrollSalaryComponentInput[] = earningComponents.map((c) => ({
+    componentId: c.componentId,
+    code: c.component.code,
+    name: c.component.name,
+    componentType: c.component.componentType,
+    monthlyAmount: D(c.monthlyAmount.toString()),
+    isPfApplicable: c.component.isPfApplicable,
+  }));
+
+  const si = await prisma.employeeStatutoryInfo.findUnique({ where: { employeeId } });
+  const employeeOverrides: EmployeeStatutoryOverrides | undefined = si
+    ? {
+        pfApplicable: si.pfApplicable,
+        pfOnActualWages: si.pfOnActualWages,
+        employeePfBaseOverride: si.employeePfBaseOverride as EmployeeStatutoryOverrides["employeePfBaseOverride"],
+        employerPfBaseOverride: si.employerPfBaseOverride as EmployeeStatutoryOverrides["employerPfBaseOverride"],
+        customCapOverride: si.customCapOverride ? D(si.customCapOverride.toString()) : null,
+        epsEligible: si.epsEligible,
+        esiApplicable: si.esiApplicable,
+        esiMode: si.esiMode as "AUTO" | "EXEMPT",
+        isPersonWithDisability: si.isPersonWithDisability,
+        ptApplicable: si.ptApplicable,
+        vpfType: si.vpfType as "NONE" | "PERCENT" | "AMOUNT",
+        vpfValue: si.vpfValue ? D(si.vpfValue.toString()) : null,
+      }
+    : undefined;
+
+  const lopResult = await computeLopAndPaidDays(prisma, {
+    organizationId, employeeId, month, year,
+    lopBasis: settings.lopBasis, lopSource: settings.lopSource,
+    joiningDate: employee.joiningDate, leavingDate: employee.leavingDate,
+  });
+
+  const financialYear = financialYearFor(month, year);
+  const taxDeclaration = await prisma.employeeTaxDeclaration.findUnique({
+    where: { employeeId_financialYear: { employeeId, financialYear } },
+  });
+  const { ytdEarnings, ytdTdsDeducted } = await getYtdFigures(prisma, { organizationId, employeeId, month, year });
+
+  const esiPeriodKey = month >= 4 && month <= 9
+    ? `${year}-04` : month >= 10
+    ? `${year}-10` : `${year - 1}-10`;
+  const esiCoverage = await prisma.esiCoveragePeriod.findUnique({
+    where: { employeeId_periodKey: { employeeId, periodKey: esiPeriodKey } },
+  });
+
+  const output = computePayroll({
+    employee: { id: employeeId, gender: employee.gender, salaryComponents },
+    period: { month, year, daysInMonth: lopResult.daysInMonth },
+    paidDays: lopResult.paidDays,
+    settings: {
+      pfEnabled: settings.pfEnabled,
+      pfCeiling: settings.pfCeiling,
+      employeePfBase: settings.employeePfBase as PayrollSettingsInput["employeePfBase"],
+      employerPfBase: settings.employerPfBase as PayrollSettingsInput["employerPfBase"],
+      customCapAmount: settings.customCapAmount ? D(settings.customCapAmount.toString()) : null,
+      esiEnabled: settings.esiEnabled,
+      ptEnabled: settings.ptEnabled,
+      ptState: settings.ptState,
+    },
+    employeeOverrides,
+    adjustments: [],
+    statutoryRates,
+    ptSlabs,
+    taxDeclaration: taxDeclaration && {
+      regime: taxDeclaration.regime,
+      previousEmployerIncome: D(taxDeclaration.previousEmployerIncome?.toString() ?? "0"),
+      previousEmployerTds: D(taxDeclaration.previousEmployerTds?.toString() ?? "0"),
+      section80C: D(taxDeclaration.section80C?.toString() ?? "0"),
+      section80D: D(taxDeclaration.section80D?.toString() ?? "0"),
+      hraExemption: D(taxDeclaration.hraExemption?.toString() ?? "0"),
+      otherDeductions: D(taxDeclaration.otherDeductions?.toString() ?? "0"),
+    },
+    ytdEarnings: D(ytdEarnings.toString()),
+    ytdTdsDeducted: D(ytdTdsDeducted.toString()),
+    monthsRemainingInFy: monthsRemainingInFy(month),
+    esiCoveredInPeriod: esiCoverage?.covered ?? null,
+  });
+
+  return {
+    employeeId,
+    employeeName: employee.fullName,
+    month,
+    year,
+    daysInMonth: lopResult.daysInMonth,
+    lopDays: lopResult.lopDays,
+    paidDays: output.paidDays,
+    grossEarnings: output.grossEarnings.toString(),
+    totalDeductions: output.totalDeductions.toString(),
+    netPay: output.netPay.toString(),
+    employerCost: output.employerCost.toString(),
+    components: output.components.map((c) => ({
+      name: c.name,
+      componentType: c.componentType,
+      amount: c.amount.toString(),
+    })),
+  };
+};
+
+// ── Arrears preview (read-only, no DB writes) ──
+
+export const previewArrears = async (
+  prisma: PrismaClient,
+  params: { organizationId: string; month: number; year: number },
+) => {
+  const { organizationId, month, year } = params;
+  const employees = await prisma.employee.findMany({
+    where: { organizationId, isActive: true },
+    select: { id: true, fullName: true },
+  });
+
+  const fyStart = month >= 4 ? year : year - 1;
+  const periodDate = new Date(Date.UTC(year, month - 1, 1));
+
+  const previews: {
+    employeeId: string;
+    employeeName: string;
+    totalArrears: string;
+    monthBreakdown: Record<string, number>;
+    revisionEffectiveFrom: string;
+  }[] = [];
+
+  for (const employee of employees) {
+    const currentStructure = await prisma.salaryStructure.findFirst({
+      where: { employeeId: employee.id, effectiveTo: null },
+      include: { components: { include: { component: true } } },
+    });
+    if (!currentStructure) continue;
+
+    const previousStructure = await prisma.salaryStructure.findFirst({
+      where: { employeeId: employee.id, effectiveTo: { not: null }, id: { not: currentStructure.id } },
+      orderBy: { effectiveFrom: "desc" },
+      include: { components: { include: { component: true } } },
+    });
+    if (!previousStructure) continue;
+    if (currentStructure.effectiveFrom >= periodDate) continue;
+
+    const paidPayslips = await prisma.payslip.findMany({
+      where: {
+        employeeId: employee.id,
+        payrollRun: {
+          organizationId,
+          status: { in: ["APPROVED", "PAID"] },
+          OR: [
+            { year: fyStart, month: { gte: 4 } },
+            { year: fyStart + 1, month: { lte: 3 } },
+          ],
+        },
+      },
+      include: {
+        components: { where: { componentType: "EARNING" } },
+        payrollRun: { select: { month: true, year: true } },
+      },
+    });
+
+    const arrearPayslips = paidPayslips.filter((ps) => {
+      const psDate = new Date(Date.UTC(ps.payrollRun.year, ps.payrollRun.month - 1, 1));
+      return psDate >= currentStructure.effectiveFrom && psDate < periodDate;
+    });
+    if (arrearPayslips.length === 0) continue;
+
+    const newComponentMap = new Map(
+      currentStructure.components
+        .filter((c) => c.component.componentType === "EARNING")
+        .map((c) => [c.component.code.toUpperCase(), c.monthlyAmount]),
+    );
+
+    let totalArrears = new Prisma.Decimal(0);
+    const monthBreakdown: Record<string, number> = {};
+
+    for (const ps of arrearPayslips) {
+      const factor = ps.daysInMonth > 0 ? ps.paidDays / ps.daysInMonth : 0;
+      let monthDiff = new Prisma.Decimal(0);
+
+      for (const paid of ps.components) {
+        const code = paid.name.toUpperCase();
+        const newMonthly = newComponentMap.get(code);
+        if (newMonthly) {
+          const diff = newMonthly.mul(factor).minus(paid.amount);
+          if (diff.greaterThan(0)) monthDiff = monthDiff.plus(diff);
+        }
+      }
+
+      const paidCodes = new Set(ps.components.map((c) => c.name.toUpperCase()));
+      for (const [code, newMonthly] of newComponentMap) {
+        if (!paidCodes.has(code)) {
+          monthDiff = monthDiff.plus(newMonthly.mul(factor));
+        }
+      }
+
+      if (monthDiff.greaterThan(0)) {
+        totalArrears = totalArrears.plus(monthDiff);
+        monthBreakdown[`${ps.payrollRun.year}-${String(ps.payrollRun.month).padStart(2, "0")}`] = monthDiff.toNumber();
+      }
+    }
+
+    if (totalArrears.greaterThan(0)) {
+      const arrearFyStart = currentStructure.effectiveFrom.getUTCMonth() >= 3
+        ? currentStructure.effectiveFrom.getUTCFullYear()
+        : currentStructure.effectiveFrom.getUTCFullYear() - 1;
+      if (arrearFyStart !== fyStart) continue;
+
+      previews.push({
+        employeeId: employee.id,
+        employeeName: employee.fullName,
+        totalArrears: totalArrears.toFixed(2),
+        monthBreakdown,
+        revisionEffectiveFrom: currentStructure.effectiveFrom.toISOString().slice(0, 10),
+      });
+    }
+  }
+
+  return previews;
 };

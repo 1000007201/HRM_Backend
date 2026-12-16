@@ -223,6 +223,7 @@ model Employee {
   // The Indian state the employee works from — drives Professional Tax slab
   // lookup (e.g. "MAHARASHTRA", "KARNATAKA"). Null means PT won't be deducted.
   workState             String?
+  skillCategory         SkillCategory?
   address               String?
   emergencyContactName  String?
   emergencyContactPhone String?
@@ -847,6 +848,18 @@ enum EsiMode {
   EXEMPT
 }
 
+enum SkillCategory {
+  UNSKILLED
+  SEMI_SKILLED
+  SKILLED
+  HIGHLY_SKILLED
+}
+
+enum StatutoryRuleScope {
+  NATIONAL
+  STATE
+}
+
 enum LopBasis {
   CALENDAR_DAYS
   WORKING_DAYS
@@ -880,6 +893,8 @@ model PayrollSettings {
   ptState        String?
   lopBasis       LopBasis  @default(CALENDAR_DAYS)
   lopSource      LopSource @default(LEAVE_ONLY)
+  // Optional company policy: minimum Basic as % of CTC (e.g. 40 = 40%).
+  minimumBasicPercentOfCtc Decimal? @db.Decimal(5, 2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -920,6 +935,10 @@ model PayrollRun {
   approvedById      String?
   paidAt            DateTime?
   cancelledAt       DateTime?
+  // Frozen at process time — the resolved statutory rules and company settings
+  // used for this run, so APPROVED/PAID runs are reproducible from their snapshot.
+  statutorySnapshot Json?
+  settingsSnapshot  Json?
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
@@ -948,6 +967,16 @@ model Payslip {
   // grossEarnings + employer contributions (PF, ESI) — what the employee
   // actually costs the org, not what they take home.
   employerCost    Decimal  @db.Decimal(12, 2)
+
+  // PF wage bases stored at computation time — no reverse-computing from deductions.
+  epfWages        Decimal? @db.Decimal(12, 2)
+  epsWages        Decimal? @db.Decimal(12, 2)
+  edliWages       Decimal? @db.Decimal(12, 2)
+  ncpDays         Int?
+  pfRateEmployee  Decimal? @db.Decimal(7, 4)
+  pfRateEmployer  Decimal? @db.Decimal(7, 4)
+  epsRate         Decimal? @db.Decimal(7, 4)
+
   createdAt       DateTime @default(now())
 
   pdfPath         String?
@@ -1194,6 +1223,44 @@ model PtSlabConfig {
 
   @@unique([state, effectiveFrom])
   @@index([state])
+}
+
+// Key-value statutory rules registry. Each row is one rule version: a (key,
+// scope, stateCode, effectiveFrom) tuple with a JSON value. Rules are
+// append-only — to change a rate, add a new row with a later effectiveFrom;
+// never edit or delete existing rows. The resolver picks the latest row per
+// key whose effectiveFrom ≤ the payroll period date.
+model StatutoryRule {
+  id            String             @id @default(cuid())
+  key           String
+  scope         StatutoryRuleScope @default(NATIONAL)
+  stateCode     String?
+  // JSON value: a number for simple rates/caps, an object/array for slabs.
+  value         Json
+  effectiveFrom DateTime           @db.Date
+  source        String?
+  createdByEmail String?
+  createdAt     DateTime           @default(now())
+
+  @@unique([key, scope, stateCode, effectiveFrom])
+  @@index([key, scope, effectiveFrom])
+  @@index([key, scope, stateCode, effectiveFrom])
+}
+
+// State-level minimum wages by skill category, effective-dated.
+model MinimumWage {
+  id            String        @id @default(cuid())
+  stateCode     String
+  skillCategory SkillCategory
+  zone          String?
+  monthlyAmount Decimal       @db.Decimal(12, 2)
+  effectiveFrom DateTime      @db.Date
+  source        String?
+  createdByEmail String?
+  createdAt     DateTime      @default(now())
+
+  @@unique([stateCode, skillCategory, zone, effectiveFrom])
+  @@index([stateCode, effectiveFrom])
 }
 
 enum PaymentMode {

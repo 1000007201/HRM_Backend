@@ -53,6 +53,16 @@ const envSchema = z.object({
   // HMAC key for blind indexes (PAN uniqueness lookups without storing plaintext).
   // Generate: openssl rand -base64 32
   DATA_INDEX_KEY: z.string().min(1, "DATA_INDEX_KEY is required"),
+  // Logging
+  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+  // "true" = one-line JSON per request (prod default), "compact" = one-line pretty
+  // (dev default), "false" = no request logging at all.
+  LOG_REQUESTS: z.enum(["true", "compact", "false"]).optional(),
+  // Comma-separated emails of platform admins who can manage statutory rules.
+  PLATFORM_ADMIN_EMAILS: z
+    .string()
+    .default("")
+    .transform((v) => v.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean)),
 });
 
 const parsed = envSchema.safeParse(process.env);

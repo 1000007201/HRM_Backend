@@ -12,6 +12,7 @@ export interface UpdatePayrollSettingsParams {
   ptState?: string | null;
   lopBasis?: LopBasis;
   lopSource?: LopSource;
+  minimumBasicPercentOfCtc?: number | null;
 }
 
 // Created lazily on first read/write via upsert rather than seeded at

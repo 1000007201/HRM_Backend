@@ -301,6 +301,105 @@ const seedTestOrg = async (config: {
   );
 };
 
+// ── Statutory rules baseline (idempotent) ──
+// Seeds one version per rule key effective 2026-04-01 if no version exists yet.
+const BASELINE_DATE = new Date("2026-04-01");
+const BASELINE_SOURCE = "FY 2026-27 gazette / EPFO / ESIC circulars";
+
+const BASELINE_RULES: { key: string; scope: "NATIONAL" | "STATE"; stateCode: string | null; value: unknown }[] = [
+  { key: "PF_EMPLOYEE_RATE", scope: "NATIONAL", stateCode: null, value: 0.12 },
+  { key: "PF_EMPLOYER_RATE", scope: "NATIONAL", stateCode: null, value: 0.12 },
+  { key: "EPS_RATE", scope: "NATIONAL", stateCode: null, value: 0.0833 },
+  { key: "EPS_CEILING", scope: "NATIONAL", stateCode: null, value: 15000 },
+  { key: "PF_WAGE_CEILING", scope: "NATIONAL", stateCode: null, value: 15000 },
+  { key: "EDLI_RATE", scope: "NATIONAL", stateCode: null, value: 0.005 },
+  { key: "EDLI_CEILING", scope: "NATIONAL", stateCode: null, value: 15000 },
+  { key: "PF_ADMIN_CHARGE_RATE", scope: "NATIONAL", stateCode: null, value: 0.005 },
+  { key: "ESI_EMPLOYEE_RATE", scope: "NATIONAL", stateCode: null, value: 0.0075 },
+  { key: "ESI_EMPLOYER_RATE", scope: "NATIONAL", stateCode: null, value: 0.0325 },
+  { key: "ESI_GROSS_CEILING", scope: "NATIONAL", stateCode: null, value: 21000 },
+  { key: "ESI_DISABILITY_CEILING", scope: "NATIONAL", stateCode: null, value: 25000 },
+  { key: "CESS_RATE", scope: "NATIONAL", stateCode: null, value: 0.04 },
+  { key: "SECTION_80C_CAP", scope: "NATIONAL", stateCode: null, value: 150000 },
+  { key: "SECTION_80D_CAP", scope: "NATIONAL", stateCode: null, value: 25000 },
+  { key: "SECTION_80D_SENIOR_CAP", scope: "NATIONAL", stateCode: null, value: 50000 },
+  { key: "LABOUR_CODE_MIN_WAGE_SHARE", scope: "NATIONAL", stateCode: null, value: 0.5 },
+  {
+    key: "TAX_REGIME_CONFIG", scope: "NATIONAL", stateCode: null,
+    value: {
+      NEW: {
+        standardDeduction: 75000,
+        slabs: [
+          { upTo: 400000, rate: 0 }, { upTo: 800000, rate: 0.05 }, { upTo: 1200000, rate: 0.10 },
+          { upTo: 1600000, rate: 0.15 }, { upTo: 2000000, rate: 0.20 }, { upTo: 2400000, rate: 0.25 },
+          { upTo: null, rate: 0.30 },
+        ],
+        rebate: { incomeLimit: 1200000, maxRebate: 60000 },
+        surchargeSlabs: [
+          { upTo: 5000000, rate: 0 }, { upTo: 10000000, rate: 0.10 },
+          { upTo: 20000000, rate: 0.15 }, { upTo: 50000000, rate: 0.25 }, { upTo: null, rate: 0.25 },
+        ],
+      },
+      OLD: {
+        standardDeduction: 50000,
+        slabs: [
+          { upTo: 250000, rate: 0 }, { upTo: 500000, rate: 0.05 },
+          { upTo: 1000000, rate: 0.20 }, { upTo: null, rate: 0.30 },
+        ],
+        rebate: { incomeLimit: 500000, maxRebate: 12500 },
+        surchargeSlabs: [
+          { upTo: 5000000, rate: 0 }, { upTo: 10000000, rate: 0.10 },
+          { upTo: 20000000, rate: 0.15 }, { upTo: 50000000, rate: 0.25 }, { upTo: null, rate: 0.37 },
+        ],
+      },
+    },
+  },
+  {
+    key: "PT_SLABS", scope: "STATE", stateCode: "KA",
+    value: [
+      { upTo: 25000, amount: 0 },
+      { upTo: null, amount: 200 },
+    ],
+  },
+  {
+    key: "PT_SLABS", scope: "STATE", stateCode: "MH",
+    value: [
+      { upTo: 7500, amount: 0 },
+      { upTo: 10000, amount: 175 },
+      { upTo: null, amount: 200 },
+    ],
+  },
+];
+
+const seedStatutoryBaseline = async () => {
+  let created = 0;
+  let skipped = 0;
+
+  for (const rule of BASELINE_RULES) {
+    const existing = await prisma.statutoryRule.findFirst({
+      where: { key: rule.key, scope: rule.scope, stateCode: rule.stateCode },
+    });
+    if (existing) {
+      skipped++;
+      continue;
+    }
+    await prisma.statutoryRule.create({
+      data: {
+        key: rule.key,
+        scope: rule.scope,
+        stateCode: rule.stateCode,
+        value: rule.value as any,
+        effectiveFrom: BASELINE_DATE,
+        source: BASELINE_SOURCE,
+        createdByEmail: "seed@system",
+      },
+    });
+    created++;
+  }
+
+  console.log(`Seed: statutory baseline — ${created} created, ${skipped} skipped (already exist).`);
+};
+
 const main = async () => {
   const existingAdmin = await prisma.user.findUnique({ where: { email: DEMO_ADMIN_EMAIL } });
   const existingAdminEmployee = existingAdmin
@@ -374,6 +473,9 @@ const main = async () => {
   console.log(
     `Seed: demo company ready (organizationId=${organizationId}), admin ${DEMO_ADMIN_EMAIL} / password "${DEMO_ADMIN_PASSWORD}", ${total} employees total (${missing.length} newly created).`,
   );
+
+  // Statutory rules baseline — runs before orgs so the resolver works for any payroll test.
+  await seedStatutoryBaseline();
 
   // Two additional test organizations with 25 employees each from CSV sample data
   await seedTestOrg({

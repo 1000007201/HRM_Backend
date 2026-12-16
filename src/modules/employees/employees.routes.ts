@@ -71,6 +71,7 @@ const createEmployeeSchema = z.object({
   address: z.string().trim().min(1).max(500).optional(),
   emergencyContactName: z.string().trim().min(1).max(200).optional(),
   emergencyContactPhone: z.string().trim().min(1).max(20).optional(),
+  skillCategory: z.enum(["UNSKILLED", "SEMI_SKILLED", "SKILLED", "HIGHLY_SKILLED"]).optional(),
 });
 
 const updateEmployeeSchema = z.object({
@@ -90,6 +91,7 @@ const updateEmployeeSchema = z.object({
   address: z.string().trim().min(1).max(500).nullable().optional(),
   emergencyContactName: z.string().trim().min(1).max(200).nullable().optional(),
   emergencyContactPhone: z.string().trim().min(1).max(20).nullable().optional(),
+  skillCategory: z.enum(["UNSKILLED", "SEMI_SKILLED", "SKILLED", "HIGHLY_SKILLED"]).nullable().optional(),
 });
 
 const idParamSchema = z.object({ id: z.string().min(1) });

@@ -232,10 +232,24 @@ export const getPfEcrText = async (
       const employeePf = compMap.get(STATUTORY_COMPONENT_NAMES.EMPLOYEE_PF) ?? 0;
       const employerEps = compMap.get(STATUTORY_COMPONENT_NAMES.EMPLOYER_EPS) ?? 0;
       const employerEpf = compMap.get(STATUTORY_COMPONENT_NAMES.EMPLOYER_EPF) ?? 0;
-      // EPF wages = employee PF / employee rate (12%) — reverse-computed from the deduction
-      const epfWages = employeePf > 0 ? Math.round(employeePf / 0.12) : 0;
-      const epsWages = Math.min(epfWages, 15000);
-      const edliWages = Math.min(epfWages, 15000);
+
+      // Use stored wage bases when available; fall back to snapshot rates for pre-migration payslips.
+      let epfWages: number;
+      let epsWages: number;
+      let edliWages: number;
+      if (ps.epfWages !== null) {
+        epfWages = ps.epfWages.toNumber();
+        epsWages = ps.epsWages?.toNumber() ?? 0;
+        edliWages = ps.edliWages?.toNumber() ?? 0;
+      } else {
+        const snapshot = run.statutorySnapshot as { rules?: Record<string, unknown> } | null;
+        const snapshotRate = snapshot?.rules ? Number(snapshot.rules["PF_EMPLOYEE_RATE"] ?? 0.12) : 0.12;
+        const snapshotEpsCeiling = snapshot?.rules ? Number(snapshot.rules["EPS_CEILING"] ?? 15000) : 15000;
+        const snapshotEdliCeiling = snapshot?.rules ? Number(snapshot.rules["EDLI_CEILING"] ?? 15000) : 15000;
+        epfWages = snapshotRate > 0 && employeePf > 0 ? Math.round(employeePf / snapshotRate) : 0;
+        epsWages = Math.min(epfWages, snapshotEpsCeiling);
+        edliWages = Math.min(epfWages, snapshotEdliCeiling);
+      }
       return {
         uan,
         fullName: ps.employee.fullName,

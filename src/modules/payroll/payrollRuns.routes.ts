@@ -13,6 +13,8 @@ import {
   listPayrollRuns,
   markPayrollRunPaid,
   processPayrollRun,
+  getEmployeePayrollPreview,
+  previewArrears,
 } from "./payrollRuns.service.js";
 
 const ADMIN_ROLES = [EmployeeRole.ADMIN];
@@ -101,5 +103,27 @@ export const payrollRunRoutes = async (app: FastifyInstance) => {
 
     const run = await cancelPayrollRun(prisma, { organizationId, runId: id });
     return ok({ run });
+  });
+
+  // Dry-run payroll preview for a single employee (no DB writes).
+  const previewQuerySchema = z.object({
+    month: z.coerce.number().int().min(1).max(12),
+    year: z.coerce.number().int().min(2000),
+  });
+
+  app.get("/employees/:employeeId/payroll-preview", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+    const { organizationId } = request.auth;
+    const { employeeId } = z.object({ employeeId: z.string().min(1) }).parse(request.params);
+    const { month, year } = previewQuerySchema.parse(request.query);
+    const preview = await getEmployeePayrollPreview(prisma, { organizationId, employeeId, month, year });
+    return ok({ preview });
+  });
+
+  // Read-only arrears preview for all employees (no DB writes).
+  app.get("/payroll-runs/arrears-preview", { preHandler: app.requireRole(ADMIN_ROLES) }, async (request) => {
+    const { organizationId } = request.auth;
+    const { month, year } = previewQuerySchema.parse(request.query);
+    const previews = await previewArrears(prisma, { organizationId, month, year });
+    return ok({ arrears: previews });
   });
 };

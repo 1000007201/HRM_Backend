@@ -97,6 +97,16 @@ export interface PayrollWarning {
   message: string;
 }
 
+export interface PfWageData {
+  epfWages: Decimal;
+  epsWages: Decimal;
+  edliWages: Decimal;
+  ncpDays: number;
+  pfRateEmployee: Decimal;
+  pfRateEmployer: Decimal;
+  epsRate: Decimal;
+}
+
 export interface PayrollOutput {
   paidDays: number;
   components: PayrollComponentOutput[];
@@ -106,6 +116,7 @@ export interface PayrollOutput {
   employerCost: Decimal;
   computedTds: Decimal;
   warnings: PayrollWarning[];
+  pfWageData: PfWageData | null;
 }
 
 export const STATUTORY_COMPONENT_NAMES = {
@@ -167,6 +178,7 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
   const adjPfExtra = round2(earningAdj.filter((a) => a.isPfApplicable).reduce((s, a) => s.plus(a.amount), ZERO));
 
   // Pass 2 — PF (employee) + EPF/EPS split (employer) + EDLI + admin charges.
+  let pfWageData: PfWageData | null = null;
   if (pfActive) {
     const { pf } = statutoryRates;
 
@@ -222,6 +234,19 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
       const adminCharge = roundPf(erBase.times(pf.adminChargeRate));
       components.push({ componentId: null, name: STATUTORY_COMPONENT_NAMES.EMPLOYER_PF_ADMIN, componentType: "EMPLOYER_CONTRIBUTION", amount: adminCharge });
     }
+
+    // Store PF wage data for ECR exports — no reverse-computing from deductions.
+    const storedEpsWages = epsEligible ? dMin(pfWagesTotal, pf.epsCeiling) : ZERO;
+    const storedEdliWages = pf.edliRate.gt(ZERO) ? dMin(pfWagesTotal, pf.edliCeiling) : ZERO;
+    pfWageData = {
+      epfWages: eeBase,
+      epsWages: storedEpsWages,
+      edliWages: storedEdliWages,
+      ncpDays: period.daysInMonth - paidDays,
+      pfRateEmployee: pf.employeeRate,
+      pfRateEmployer: pf.employerRate,
+      epsRate: pf.epsRate,
+    };
 
     // VPF — voluntary additional PF by the employee, based on prorated PF wages.
     if (ov && ov.vpfType !== "NONE" && ov.vpfValue && ov.vpfValue.gt(ZERO)) {
@@ -324,5 +349,6 @@ export const computePayroll = (input: PayrollInput): PayrollOutput => {
     employerCost: round2(grossEarnings.plus(totalEmployerContributions)),
     computedTds: computedMonthlyTds,
     warnings,
+    pfWageData,
   };
 };
