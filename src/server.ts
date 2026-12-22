@@ -26,6 +26,7 @@ import { currencyRoutes } from "./modules/currency/currency.routes.js";
 import { systemCurrencyRoutes } from "./modules/currency/systemCurrency.routes.js";
 import { salaryComponentRoutes } from "./modules/salary/salaryComponents.routes.js";
 import { salaryStructureRoutes } from "./modules/salary/salaryStructures.routes.js";
+import { salaryTemplateRoutes } from "./modules/salary/salaryTemplates.routes.js";
 import { payrollSettingsRoutes } from "./modules/payroll/payrollSettings.routes.js";
 import { payrollRunRoutes } from "./modules/payroll/payrollRuns.routes.js";
 import { payslipRoutes } from "./modules/payroll/payslips.routes.js";
@@ -154,6 +155,7 @@ export const buildApp = (): FastifyInstance => {
       api.register(systemCurrencyRoutes);
       api.register(salaryComponentRoutes);
       api.register(salaryStructureRoutes);
+      api.register(salaryTemplateRoutes);
       api.register(payrollSettingsRoutes);
       api.register(payrollRunRoutes);
       api.register(payslipRoutes);

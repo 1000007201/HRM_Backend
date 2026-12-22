@@ -21,6 +21,11 @@ const updateSettingsSchema = z.object({
   lopBasis: z.enum(["CALENDAR_DAYS", "WORKING_DAYS"]).optional(),
   lopSource: z.enum(["ATTENDANCE", "LEAVE_ONLY"]).optional(),
   minimumBasicPercentOfCtc: z.number().min(0).max(100).nullable().optional(),
+  ctcIncludesEmployerPf: z.boolean().optional(),
+  ctcIncludesGratuity: z.boolean().optional(),
+  ctcIncludesEmployerEsi: z.boolean().optional(),
+  ctcIncludesEdli: z.boolean().optional(),
+  ctcIncludesAdminCharge: z.boolean().optional(),
 }).superRefine((data, ctx) => {
   if ((data.employeePfBase === "CUSTOM_CAP" || data.employerPfBase === "CUSTOM_CAP") && !data.customCapAmount) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "customCapAmount required when PfBase is CUSTOM_CAP", path: ["customCapAmount"] });

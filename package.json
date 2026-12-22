@@ -13,7 +13,8 @@
     "db:seed": "tsx prisma/seed.ts",
     "auth:generate": "npx auth@latest generate -y",
     "seed:prod": "node dist/seed.js",
-    "test": "node --import tsx --test 'src/**/*.test.ts'"
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
+    "seed:attendance": "tsx scripts/seed-attendance.ts"
   },
   "repository": {
     "type": "git",

@@ -13,6 +13,11 @@ export interface UpdatePayrollSettingsParams {
   lopBasis?: LopBasis;
   lopSource?: LopSource;
   minimumBasicPercentOfCtc?: number | null;
+  ctcIncludesEmployerPf?: boolean;
+  ctcIncludesGratuity?: boolean;
+  ctcIncludesEmployerEsi?: boolean;
+  ctcIncludesEdli?: boolean;
+  ctcIncludesAdminCharge?: boolean;
 }
 
 // Created lazily on first read/write via upsert rather than seeded at

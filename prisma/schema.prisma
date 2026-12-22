@@ -96,6 +96,7 @@ model Organization {
   expenseRequests   ExpenseRequest[]
   salaryComponents  SalaryComponent[]
   salaryStructures  SalaryStructure[]
+  salaryTemplates   SalaryTemplate[]
   payrollSettings   PayrollSettings?
   payrollRuns       PayrollRun[]
   taxDeclarations   EmployeeTaxDeclaration[]
@@ -780,6 +781,7 @@ model SalaryComponent {
   baseComponent       SalaryComponent?           @relation("ComponentBase", fields: [baseComponentId], references: [id])
   derivedComponents   SalaryComponent[]          @relation("ComponentBase")
   structureComponents SalaryStructureComponent[]
+  templateLines       SalaryTemplateLine[]
   payslipComponents   PayslipComponent[]
 
   @@unique([organizationId, code])
@@ -798,6 +800,14 @@ model SalaryStructure {
   annualCtc      Decimal   @db.Decimal(12, 2)
   effectiveFrom  DateTime  @db.Date
   effectiveTo    DateTime? @db.Date
+
+  // Computed snapshot — frozen at creation from computeCtcBreakdown.
+  grossAnnual      Decimal? @db.Decimal(12, 2)
+  employerPfAnnual Decimal? @db.Decimal(12, 2)
+  employerEsiAnnual Decimal? @db.Decimal(12, 2)
+  edliAnnual       Decimal? @db.Decimal(12, 2)
+  adminChargeAnnual Decimal? @db.Decimal(12, 2)
+  employerTotal    Decimal? @db.Decimal(12, 2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -822,10 +832,42 @@ model SalaryStructureComponent {
   monthlyAmount Decimal @db.Decimal(12, 2)
   annualAmount  Decimal @db.Decimal(12, 2)
 
+  // Per-employee override — copied from catalog default at creation, editable on revise.
+  lineCalcType        CalcType?
+  lineValue           Decimal?  @db.Decimal(12, 2)
+  lineBaseComponentId String?
+
   structure SalaryStructure @relation(fields: [structureId], references: [id], onDelete: Cascade)
   component SalaryComponent @relation(fields: [componentId], references: [id])
 
   @@unique([structureId, componentId])
+}
+
+model SalaryTemplate {
+  id             String               @id @default(cuid())
+  organizationId String
+  name           String
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  organization Organization           @relation(fields: [organizationId], references: [id])
+  lines        SalaryTemplateLine[]
+
+  @@unique([organizationId, name])
+}
+
+model SalaryTemplateLine {
+  id              String    @id @default(cuid())
+  templateId      String
+  componentId     String
+  calcType        CalcType
+  value           Decimal?  @db.Decimal(12, 2)
+  baseComponentId String?
+
+  template  SalaryTemplate  @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  component SalaryComponent @relation(fields: [componentId], references: [id])
+
+  @@unique([templateId, componentId])
 }
 
 enum PayrollRunStatus {
@@ -895,6 +937,12 @@ model PayrollSettings {
   lopSource      LopSource @default(LEAVE_ONLY)
   // Optional company policy: minimum Basic as % of CTC (e.g. 40 = 40%).
   minimumBasicPercentOfCtc Decimal? @db.Decimal(5, 2)
+  // Which employer contributions count toward CTC in salary structures.
+  ctcIncludesEmployerPf     Boolean @default(true)
+  ctcIncludesGratuity       Boolean @default(true)
+  ctcIncludesEmployerEsi    Boolean @default(false)
+  ctcIncludesEdli           Boolean @default(false)
+  ctcIncludesAdminCharge    Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1413,4 +1461,18 @@ model BankChangeRequest {
   @@index([organizationId])
   @@index([employeeId])
   @@index([status])
+}
+
+// Platform-level audit log for super-admin actions (no org FK).
+model PlatformAuditLog {
+  id         String   @id @default(cuid())
+  actorEmail String
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([actorEmail])
+  @@index([entityType, entityId])
 }

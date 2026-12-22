@@ -2,12 +2,12 @@ import { prisma } from "../../core/prisma.js";
 import { LeaveAllocationType, Prisma } from "../../generated/prisma/client.js";
 
 export interface AccrualRunResult {
-  year: number;
-  month: number;
-  employeesProcessed: number;
-  employeesFailed: number;
-  balancesCredited: number;
-  balancesSkipped: number;
+  year  : number;
+  month : number;
+  employeesProcessed : number;
+  employeesFailed    : number;
+  balancesCredited   : number;
+  balancesSkipped    : number;
 }
 
 // Last instant of `month` (1-12) in `year`, local time — used only to decide
@@ -48,10 +48,10 @@ export const accrueForOrg = async (organizationId: string, year: number, month: 
   const result: AccrualRunResult = {
     year,
     month,
-    employeesProcessed: 0,
-    employeesFailed: 0,
-    balancesCredited: 0,
-    balancesSkipped: 0,
+    employeesProcessed : 0,
+    employeesFailed    : 0,
+    balancesCredited   : 0,
+    balancesSkipped    : 0,
   };
 
   if (leaveTypes.length === 0) {
@@ -69,13 +69,13 @@ export const accrueForOrg = async (organizationId: string, year: number, month: 
     try {
       const { credited, skipped } = await prisma.$transaction(async (tx) => {
         let credited = 0;
-        let skipped = 0;
+        let skipped  = 0;
 
         for (const leaveType of leaveTypes) {
           const balance = await tx.leaveBalance.upsert({
-            where: { employeeId_leaveTypeId_year: { employeeId: employee.id, leaveTypeId: leaveType.id, year } },
-            create: { organizationId, employeeId: employee.id, leaveTypeId: leaveType.id, year },
-            update: {},
+            where  : { employeeId_leaveTypeId_year: { employeeId: employee.id, leaveTypeId: leaveType.id, year } },
+            create : { organizationId, employeeId: employee.id, leaveTypeId: leaveType.id, year },
+            update : {},
           });
 
           if (balance.lastAccruedMonth !== null && balance.lastAccruedMonth >= month) {
@@ -87,8 +87,8 @@ export const accrueForOrg = async (organizationId: string, year: number, month: 
           const increment = Prisma.Decimal.min(leaveType.accrualPerMonth, remaining);
 
           await tx.leaveBalance.update({
-            where: { id: balance.id },
-            data: { accruedDays: { increment }, lastAccruedMonth: month },
+            where : { id: balance.id },
+            data  : { accruedDays: { increment }, lastAccruedMonth: month },
           });
           credited += 1;
         }
@@ -97,7 +97,7 @@ export const accrueForOrg = async (organizationId: string, year: number, month: 
       });
 
       result.balancesCredited += credited;
-      result.balancesSkipped += skipped;
+      result.balancesSkipped  += skipped;
     } catch (err) {
       result.employeesFailed += 1;
       console.error(`[leaveAccrual] accrual failed for employee=${employee.id} org=${organizationId} ${year}-${month}`, err);
